@@ -9,7 +9,7 @@ spreadsheet called **Travel**. The copy serves two purposes:
 - **reading while the app is down**: the lists and trips in use, and all of
   transport, laid out the way the owner's original sheet was.
 
-This is also how data moves between the home and company machines, and the
+This is also how data moves between the personal and company machines, and the
 only copy of travel's data kept off the box. The box's own dumps are taken
 only at deploy time and stay on the box.
 
