@@ -5,8 +5,13 @@ import { Link } from 'react-router-dom'
 
 import { endpoints } from '../../api/endpoints'
 import { useApiQuery } from '../../hooks/useApiQuery'
+import { entryName } from '../../lib/entryTypes'
 import { keysFor } from '../../lib/keys'
 import { linkChoices, linkLabel } from '../../lib/kinds'
+import { LEG_LABELS } from '../../lib/labels'
+import { flagField, flagLabel, toggleableFlags } from '../../lib/legTypes'
+import { sortLegs } from '../../lib/trips'
+import { RowMenu } from '../RowMenu'
 import { editButton, hasStatus, inputClass } from './shared'
 
 const COPIED_MS = 2000
@@ -172,5 +177,55 @@ export function PackingListLink({ leg, onLink }) {
       )}
       <Problem>{problem}</Problem>
     </div>
+  )
+}
+
+/**
+ * An entry's ⋯: 設為主要 on a backup, then `leading` (what a 多日 trip's day
+ * offers), 移到去程 / 移到回程 on a round trip, 顯示 / 隱藏 for each of a
+ * transport type's optional ticks and code, and the delete.
+ */
+export function EntryMenu({ leg, leading = [], roundTrip = false, deleteLabel, onPatch, onPromote, onDelete }) {
+  const [open, setOpen] = useState(false)
+  const type = leg.transport_type
+  const actions = [...leading]
+  if (onPromote) actions.unshift({ label: '設為主要', onSelect: onPromote })
+  if (roundTrip) {
+    const target = leg.section === 'return' ? 'outbound' : 'return'
+    actions.push({ label: `移到${LEG_LABELS[target]}`, onSelect: () => onPatch({ section: target }) })
+  }
+  for (const flag of type ? toggleableFlags(type) : []) {
+    const on = Boolean(leg[flagField(flag)])
+    actions.push({
+      label: `${on ? '隱藏' : '顯示'}「${flagLabel(type, flag)}」`,
+      onSelect: () => onPatch({ [flagField(flag)]: !on }),
+    })
+  }
+  actions.push({ label: deleteLabel, danger: true, onSelect: onDelete })
+  return (
+    <>
+      <button
+        type="button"
+        aria-label={`${entryName(leg)} 的選單`}
+        aria-haspopup="menu"
+        onClick={() => setOpen(true)}
+        className="px-2 text-text-faint hover:text-text"
+        style={{ minHeight: 0 }}
+      >
+        ⋯
+      </button>
+      <RowMenu open={open} onClose={() => setOpen(false)} actions={actions} />
+    </>
+  )
+}
+
+/** An entry's 備案 in departure order, each drawn by the first child, then the
+ * second: the form that adds one. */
+export function Backups({ leg, children: [card, add] }) {
+  return (
+    <section aria-label="備案" className="mt-3 flex flex-col gap-2 border-l-2 border-border-strong pl-3">
+      {sortLegs(leg.backups).map((backup, index) => card(backup, index + 1))}
+      {add}
+    </section>
   )
 }

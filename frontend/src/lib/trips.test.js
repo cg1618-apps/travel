@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   fillArrival,
-  firstDeparture,
+  copyStart,
   firstLine,
   formatArrival,
   formatDuration,
@@ -16,6 +16,8 @@ import {
   sortLegs,
   taipeiInputValue,
   tripDateRange,
+  tripEnd,
+  tripStart,
   tripReadiness,
   unlinkedNotice,
 } from './trips'
@@ -83,27 +85,27 @@ describe('formatArrival', () => {
 describe('tripDateRange', () => {
   const leg = (departs_at, arrives_at) => ({ departs_at, arrives_at })
   it('is null for a trip with no legs', () => {
-    expect(tripDateRange([])).toBeNull()
+    expect(tripDateRange({ legs: [] })).toBeNull()
   })
   it('is one date when every leg is on the same day', () => {
-    expect(tripDateRange([leg('2026-09-24T08:00:00+08:00', '2026-09-24T10:00:00+08:00')])).toBe('09/24')
+    expect(tripDateRange({ legs: [leg('2026-09-24T08:00:00+08:00', '2026-09-24T10:00:00+08:00')] })).toBe('09/24')
   })
   it('spans the first departure to the last arrival whatever the order', () => {
     expect(
-      tripDateRange([
+      tripDateRange({ legs: [
         leg('2026-09-28T12:00:00+08:00', '2026-09-28T14:00:00+08:00'),
         leg('2026-09-24T08:00:00+08:00', '2026-09-24T10:00:00+08:00'),
-      ]),
+      ] }),
     ).toBe('09/24 – 09/28')
   })
   it('uses the one time a leg has, and is null when no leg has any', () => {
-    expect(tripDateRange([leg(null, null)])).toBeNull()
+    expect(tripDateRange({ legs: [leg(null, null)] })).toBeNull()
     expect(
-      tripDateRange([
+      tripDateRange({ legs: [
         leg('2026-09-24T08:00:00+08:00', null),
         leg(null, '2026-09-26T10:00:00+08:00'),
         leg(null, null),
-      ]),
+      ] }),
     ).toBe('09/24 – 09/26')
   })
 })
@@ -125,11 +127,34 @@ describe('sortLegs', () => {
   })
 })
 
-describe('firstDeparture', () => {
-  it('is the earliest set departure, or null', () => {
-    expect(firstDeparture([{ departs_at: null }, { departs_at: '2026-09-24T00:00:00Z' }]))
-      .toBe('2026-09-24T00:00:00.000Z')
-    expect(firstDeparture([{ departs_at: null }])).toBeNull()
+describe('a 多日 trip', () => {
+  const plan = (legs) => ({
+    shape: 'multi_day',
+    start_date: '2026-12-30',
+    days: [{ date: '2026-12-30' }, { date: '2026-12-31' }],
+    legs,
+  })
+  it('starts on Day 1 and lasts its days whether or not anything has a time', () => {
+    expect(tripDateRange(plan([]))).toBe('12/30 – 12/31')
+    expect(tripStart(plan([]))).toBe(Date.parse('2026-12-30T00:00:00+08:00'))
+    expect(tripEnd(plan([]))).toBe(Date.parse('2027-01-01T00:00:00+08:00'))
+  })
+  it('lasts longer when an entry ends after the last day', () => {
+    const late = plan([{ departs_at: null, arrives_at: '2027-01-02T11:00:00+08:00' }])
+    expect(tripDateRange(late)).toBe('12/30 – 01/02')
+    expect(tripEnd(late)).toBe(Date.parse('2027-01-02T11:00:00+08:00'))
+  })
+  it('always needs a start date to be copied', () => {
+    expect(copyStart(plan([]))).toBe('2026-12-30')
+    expect(needsStartDate(plan([]))).toBe(true)
+  })
+})
+
+describe('copyStart', () => {
+  it("is the earliest departure's Taipei day, or null", () => {
+    const legs = [{ departs_at: null }, { departs_at: '2026-09-23T17:00:00Z' }]
+    expect(copyStart({ legs })).toBe('2026-09-24')
+    expect(copyStart({ legs: [{ departs_at: null }] })).toBeNull()
   })
 })
 

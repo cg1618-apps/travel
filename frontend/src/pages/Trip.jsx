@@ -4,7 +4,7 @@
  * The sheet's tab, as cards — one per entry, with the booking code large
  * enough to read off a phone at a ticket gate. `/trips/:tripId` only - the
  * index is `Trips.jsx`. A trip carries 狀態, 保存, 當作範本, 已準備完成, its
- * ticket status and 單程 / 來回 in its header; ← 行程 returns to the tab it is
+ * ticket status and 單程 / 來回 / 多日 in its header; ← 行程 returns to the tab it is
  * on, and the whole header sticks to the top while the entries scroll under
  * it. Every field is a cell that commits on Enter or blur; the times, the
  * packing list link and the ticks are the exceptions, because each has a
@@ -17,6 +17,9 @@
  * A round trip (來回) keeps the trip's overall 備註 in the header and shows two
  * sections, 去程 and 回程, each with its own title, remark and + 新增一段; an
  * entry moves between them from its ⋯ menu.
+ *
+ * A 多日 trip shows its days instead (`DaySection`), each a mix of 交通, 景點
+ * and 住宿 in one order, under a header that also carries Day 1's date.
  *
  * Under each entry are its 備案: backups, each a card like the entry's own, in
  * a list of their own with + 新增備案. They count for nothing the trip reads -
@@ -38,10 +41,13 @@ import { KindControls } from '../components/KindControls'
 import { RowMenu } from '../components/RowMenu'
 import { Segmented } from '../components/Segmented'
 import { EmptyState, ErrorState, LoadingState } from '../components/States'
+import { DaySection } from '../components/trip/DaySection'
 import { AddLeg, LegCard } from '../components/trip/LegCard'
-import { hasStatus, smallButton } from '../components/trip/shared'
+import { Problem } from '../components/trip/parts'
+import { hasStatus, inputClass, smallButton } from '../components/trip/shared'
 import { send, useApiMutation, useApiQuery } from '../hooks/useApiQuery'
 import { required } from '../lib/cells'
+import { keysFor } from '../lib/keys'
 import { AUTO_SAVE_LIMIT, badgeFor, isAutoSaved, tabFor } from '../lib/kinds'
 import {
   DONE_LABEL,
@@ -52,12 +58,12 @@ import {
   TICKET_STATUS_LABELS,
 } from '../lib/labels'
 import {
-  firstDeparture,
+  copyStart,
   needsStartDate,
   readinessHint,
   sortLegs,
-  taipeiInputValue,
   tripReadiness,
+  tripSpan,
   unlinkedNotice,
 } from '../lib/trips'
 
@@ -188,35 +194,134 @@ function Readiness({ trip, onPatch }) {
   )
 }
 
-/** 單程 / 來回. Back to 單程 is refused while 回程 still holds anything. */
+/** Why the server would not take a new shape: what has to go first. */
+function shapeRefused(from, to) {
+  if (from === 'multi_day') {
+    return `還有景點、住宿，或某一天有標題或備註。請先刪除，再改成${SHAPE_LABELS[to]}。`
+  }
+  if (to === 'multi_day') {
+    return '無法改成多日：去程和回程的標題與備註要先清空，而且整趟不能超過 60 天。'
+  }
+  return '回程還有行程段、標題或備註。請先移到去程或刪除，再改回單程。'
+}
+
+/**
+ * 單程 / 來回 / 多日. A change that would lose or hide something is refused.
+ * 多日 needs a first day, so a trip with no times anywhere is asked for one.
+ */
 function ShapeToggle({ trip, onPatch }) {
   const [problem, setProblem] = useState(null)
-  const change = async (shape) => {
+  const [asking, setAsking] = useState(false)
+  const [date, setDate] = useState('')
+  const change = async (shape, start_date) => {
     try {
-      await onPatch({ shape })
+      await onPatch(start_date ? { shape, start_date } : { shape })
       setProblem(null)
+      setAsking(false)
     } catch (caught) {
-      setProblem(
-        hasStatus(caught, 422)
-          ? '回程還有行程段、標題或備註。請先移到去程或刪除，再改回單程。'
-          : '發生錯誤',
-      )
+      setProblem(hasStatus(caught, 422) ? shapeRefused(trip.shape, shape) : '發生錯誤')
     }
+  }
+  const pick = (shape) => {
+    const ask = shape === 'multi_day' && tripSpan(trip) === null
+    setAsking(ask)
+    if (!ask) change(shape)
   }
   return (
     <>
       <Segmented
         value={trip.shape}
-        options={SHAPES.filter((shape) => shape !== 'multi_day')}
+        options={SHAPES}
         labels={SHAPE_LABELS}
-        ariaLabel="單程或來回"
-        onChange={change}
+        ariaLabel="行程型態"
+        onChange={pick}
       />
+      {asking && (
+        <span className="flex items-center gap-2">
+          <input
+            autoFocus
+            type="date"
+            aria-label="第一天的日期"
+            value={date}
+            onChange={(event) => setDate(event.target.value)}
+            className={inputClass}
+          />
+          <button
+            type="button"
+            disabled={!date}
+            onClick={() => change('multi_day', date)}
+            className={`${smallButton} disabled:opacity-40`}
+          >
+            改成多日
+          </button>
+          <button type="button" onClick={() => setAsking(false)} className={smallButton}>
+            取消
+          </button>
+        </span>
+      )}
       {problem && (
         <p role="alert" className="m-0 w-full text-xs text-danger">
           {problem}
         </p>
       )}
+    </>
+  )
+}
+
+/**
+ * Day 1's date. Moving it moves every entry's times, so it commits on Enter or
+ * blur, not on each part of the date typed.
+ */
+function StartDate({ trip, onPatch }) {
+  const [date, setDate] = useState(trip.start_date)
+  const [problem, setProblem] = useState(null)
+  const commit = async () => {
+    if (!date) setDate(trip.start_date)
+    if (!date || date === trip.start_date) return
+    try {
+      await onPatch({ start_date: date })
+      setProblem(null)
+    } catch {
+      setDate(trip.start_date)
+      setProblem('發生錯誤')
+    }
+  }
+  return (
+    <label className="flex items-center gap-1 text-sm text-text-muted">
+      出發日期
+      <input
+        type="date"
+        value={date}
+        onChange={(event) => setDate(event.target.value)}
+        onBlur={commit}
+        onKeyDown={keysFor(commit, () => setDate(trip.start_date))}
+        className={inputClass}
+      />
+      <Problem>{problem}</Problem>
+    </label>
+  )
+}
+
+/** A 多日 trip's days, then + 新增一天. */
+function Days({ trip, ticketTypes, actions }) {
+  const [problem, setProblem] = useState(null)
+  const addDay = async () => {
+    try {
+      await actions.addDay.mutateAsync({ tripId: trip.id, payload: {} })
+      setProblem(null)
+    } catch (caught) {
+      setProblem(hasStatus(caught, 422) ? '一個行程最多 60 天。' : '發生錯誤')
+    }
+  }
+  return (
+    <>
+      {trip.days.map((day) => (
+        <DaySection key={day.id} day={day} trip={trip} ticketTypes={ticketTypes} actions={actions} />
+      ))}
+      <button type="button" onClick={addDay} className={`${smallButton} mt-6`}>
+        + 新增一天
+      </button>
+      <Problem>{problem}</Problem>
     </>
   )
 }
@@ -291,6 +396,7 @@ function TripView({ trip, unlinked, ticketTypes, actions, onDeleted, onDismissNo
   const makeTemplate = () => actions.makeTemplate(trip)
   const tab = tabFor(trip)
   const roundTrip = trip.shape === 'round_trip'
+  const multiDay = trip.shape === 'multi_day'
   // An entry with no section on a round trip is shown under 去程, which is
   // where the server puts it.
   const sectionOf = (leg) => (leg.section === 'return' ? 'return' : 'outbound')
@@ -336,6 +442,7 @@ function TripView({ trip, unlinked, ticketTypes, actions, onDeleted, onDismissNo
           <KindControls row={trip} noun="行程" onPatch={patchTrip} onMakeTemplate={makeTemplate} />
           {trip.kind !== 'template' && <Readiness trip={trip} onPatch={patchTripAsync} />}
           <ShapeToggle trip={trip} onPatch={patchTripAsync} />
+          {multiDay && <StartDate key={trip.start_date} trip={trip} onPatch={patchTripAsync} />}
           {trip.kind === 'template' && (
             <CreateFromTemplate
               template={trip}
@@ -371,7 +478,9 @@ function TripView({ trip, unlinked, ticketTypes, actions, onDeleted, onDismissNo
       </div>
       <UnlinkedNotice entries={unlinked} onDismiss={onDismissNotice} />
 
-      {roundTrip ? (
+      {multiDay ? (
+        <Days trip={trip} ticketTypes={ticketTypes} actions={actions} />
+      ) : roundTrip ? (
         SECTIONS.map((section) => (
           <Section
             key={section}
@@ -462,6 +571,19 @@ export default function Trip() {
     send(endpoints.trips.legBackups(legId), 'POST', payload),
   )
   const promoteLeg = useTripMutation((id) => send(endpoints.trips.promoteLeg(id), 'POST'))
+  const addDay = useTripMutation(({ tripId: id, payload }) =>
+    send(endpoints.trips.days(id), 'POST', payload),
+  )
+  const orderDays = useTripMutation(({ tripId: id, ids }) =>
+    send(endpoints.trips.daysOrder(id), 'PUT', { ids }),
+  )
+  const patchDay = useTripMutation(({ id, changes }) =>
+    send(endpoints.trips.day(id), 'PATCH', changes),
+  )
+  const deleteDay = useTripMutation((id) => send(endpoints.trips.day(id), 'DELETE'))
+  const orderDay = useTripMutation(({ id, ids }) =>
+    send(endpoints.trips.dayOrder(id), 'PUT', { ids }),
+  )
   // Its own mutation, so a failed 當作範本 is not reported on this form. What
   // the copy could not carry rides along, as it does from the index.
   const createFromTemplate = useApiMutation({
@@ -474,13 +596,13 @@ export default function Trip() {
   const makeTemplate = (source) => {
     // 當作範本 keeps the dates: the copy starts on the source's own first day.
     // A trip with no departure anywhere has nothing to move.
-    const first = firstDeparture(source.legs)
+    const first = copyStart(source)
     createTrip.mutate(
       {
         name: source.name,
         kind: 'template',
         copy_from_id: source.id,
-        ...(first ? { start_date: taipeiInputValue(first).slice(0, 10) } : {}),
+        ...(first ? { start_date: first } : {}),
       },
       {
         onSuccess: (created) =>
@@ -524,6 +646,11 @@ export default function Trip() {
     deleteLeg,
     addBackup,
     promoteLeg,
+    addDay,
+    orderDays,
+    patchDay,
+    deleteDay,
+    orderDay,
     createFromTemplate,
     makeTemplate,
   }

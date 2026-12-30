@@ -6,7 +6,7 @@
 import { useState } from 'react'
 
 import { required } from '../../lib/cells'
-import { LEG_LABELS, RIDE_TYPE_LABELS, TRANSPORT_TYPES, TRANSPORT_TYPE_LABELS } from '../../lib/labels'
+import { RIDE_TYPE_LABELS, TRANSPORT_TYPES, TRANSPORT_TYPE_LABELS } from '../../lib/labels'
 import {
   RIDE_TYPES,
   TICKS,
@@ -19,82 +19,16 @@ import {
   tickLabel,
   toggleableFlags,
 } from '../../lib/legTypes'
+import { timesRefused } from '../../lib/entryTypes'
 import { parseWholeNumber } from '../../lib/numbers'
-import {
-  fillArrival,
-  formatLegTimes,
-  fromTaipeiInput,
-  samePlaces,
-  sortLegs,
-  taipeiInputValue,
-} from '../../lib/trips'
+import { samePlaces } from '../../lib/trips'
 import { SelectCell, TextAreaCell, TextCell } from '../Cell'
 import { Combobox } from '../Combobox'
 import { ConfirmDialog } from '../ConfirmDialog'
 import { PriceCell } from '../PriceCell'
-import { RowMenu } from '../RowMenu'
-import { BookingCode, Field, PackingListLink, Problem } from './parts'
-import { editButton, hasStatus, inputClass, smallButton } from './shared'
-
-/**
- * 出發 and 抵達, read and written in Taipei time. Both optional; choosing a
- * departure while the arrival is empty fills the arrival with it, as the
- * server would on save.
- */
-function TimesInputs({ departs, arrives, onDeparts, onArrives }) {
-  return (
-    <div className="flex flex-wrap items-center gap-2">
-      <input
-        type="datetime-local"
-        aria-label="出發時間"
-        value={departs}
-        onChange={(event) => {
-          onDeparts(event.target.value)
-          onArrives(fillArrival(event.target.value, arrives))
-        }}
-        className={inputClass}
-      />
-      <span className="text-text-faint">→</span>
-      <input
-        type="datetime-local"
-        aria-label="抵達時間"
-        value={arrives}
-        onChange={(event) => onArrives(event.target.value)}
-        className={inputClass}
-      />
-    </div>
-  )
-}
-
-const timeValue = (iso) => (iso ? taipeiInputValue(iso) : '')
-const timePayload = (value) => (value ? fromTaipeiInput(value) : null)
-const TIMES_REFUSED = '抵達時間不能早於出發時間'
-
-function TimesEditor({ leg, onSave, onCancel, problem }) {
-  const [departs, setDeparts] = useState(timeValue(leg.departs_at))
-  const [arrives, setArrives] = useState(timeValue(leg.arrives_at))
-
-  return (
-    <div className="mt-1">
-      <div className="flex flex-wrap items-center gap-2">
-        <TimesInputs departs={departs} arrives={arrives} onDeparts={setDeparts} onArrives={setArrives} />
-        <button
-          type="button"
-          onClick={() =>
-            onSave({ departs_at: timePayload(departs), arrives_at: timePayload(arrives) })
-          }
-          className={smallButton}
-        >
-          儲存
-        </button>
-        <button type="button" onClick={onCancel} className={smallButton}>
-          取消
-        </button>
-      </div>
-      <Problem>{problem}</Problem>
-    </div>
-  )
-}
+import { Backups, BookingCode, EntryMenu, Field, PackingListLink, Problem } from './parts'
+import { editButton, hasStatus, inputClass, smallButton, timePayload, timeValue } from './shared'
+import { EntryTimes, TimesInputs } from './Times'
 
 /** '' stands for no ride type, as SelectCell's convention has it. */
 const rideTypeOptions = (type) => ['', ...(RIDE_TYPES[type] ?? [])]
@@ -126,45 +60,6 @@ function LegFieldCell({ leg, field, ticketTypes, patch }) {
   )
 }
 
-/**
- * An entry's ⋯: 設為主要 on a backup, 移到去程 / 移到回程 on a round trip, 顯示 /
- * 隱藏 for each of the type's optional ticks and code, and 刪除這段 (刪除備案 on
- * a backup).
- */
-function LegMenu({ leg, roundTrip, deleteLabel, onPatch, onPromote, onDelete }) {
-  const [open, setOpen] = useState(false)
-  const type = leg.transport_type
-  const actions = []
-  if (onPromote) actions.push({ label: '設為主要', onSelect: onPromote })
-  if (roundTrip) {
-    const target = leg.section === 'return' ? 'outbound' : 'return'
-    actions.push({ label: `移到${LEG_LABELS[target]}`, onSelect: () => onPatch({ section: target }) })
-  }
-  for (const flag of toggleableFlags(type)) {
-    const on = Boolean(leg[flagField(flag)])
-    actions.push({
-      label: `${on ? '隱藏' : '顯示'}「${flagLabel(type, flag)}」`,
-      onSelect: () => onPatch({ [flagField(flag)]: !on }),
-    })
-  }
-  actions.push({ label: deleteLabel, danger: true, onSelect: onDelete })
-  return (
-    <>
-      <button
-        type="button"
-        aria-label={`${leg.from_place} → ${leg.to_place} 的選單`}
-        aria-haspopup="menu"
-        onClick={() => setOpen(true)}
-        className="px-2 text-text-faint hover:text-text"
-        style={{ minHeight: 0 }}
-      >
-        ⋯
-      </button>
-      <RowMenu open={open} onClose={() => setOpen(false)} actions={actions} />
-    </>
-  )
-}
-
 /** The 類型 select, used on a card and first in the add form. */
 function TypeSelect({ value, onChange, placeholder, autoFocus = false, className = '' }) {
   return (
@@ -189,40 +84,27 @@ function TypeSelect({ value, onChange, placeholder, autoFocus = false, className
   )
 }
 
-/** An entry's 備案, in departure order, then + 新增備案. */
-function Backups({ leg, ticketTypes, actions }) {
-  return (
-    <section aria-label="備案" className="mt-3 flex flex-col gap-2 border-l-2 border-border-strong pl-3">
-      {sortLegs(leg.backups).map((backup, index) => (
-        <LegCard
-          key={backup.id}
-          leg={backup}
-          backupNumber={index + 1}
-          entry={leg}
-          ticketTypes={ticketTypes}
-          actions={actions}
-        />
-      ))}
-      <AddLeg
-        label="+ 新增備案"
-        startFrom={leg}
-        ticketTypes={ticketTypes}
-        onAdd={(payload) => actions.addBackup.mutateAsync({ legId: leg.id, payload })}
-      />
-    </section>
-  )
-}
-
 /**
  * One entry, or with `backupNumber` one of an entry's 備案: the same card,
  * without what only an entry has - a section to move between, a packing list
  * and backups of its own. A backup going between the same two places as its
  * `entry` keeps them out of the way until its ✎ opens them.
+ *
+ * On a 多日 trip `day` is the day it is on, `handle` the grip it is dragged by
+ * and `menuActions` what its ⋯ offers first.
  */
-export function LegCard({ leg, roundTrip = false, backupNumber = null, entry = null, ticketTypes, actions }) {
+export function LegCard({
+  leg,
+  roundTrip = false,
+  backupNumber = null,
+  entry = null,
+  day = null,
+  handle = null,
+  menuActions = [],
+  ticketTypes,
+  actions,
+}) {
   const isBackup = backupNumber !== null
-  const [editingTimes, setEditingTimes] = useState(false)
-  const [timesProblem, setTimesProblem] = useState(null)
   const [editingPlaces, setEditingPlaces] = useState(false)
   const [promoteProblem, setPromoteProblem] = useState(null)
   const [confirming, setConfirming] = useState(false)
@@ -232,17 +114,6 @@ export function LegCard({ leg, roundTrip = false, backupNumber = null, entry = n
   const patchAsync = (changes) => actions.patchLeg.mutateAsync({ id: leg.id, changes })
   const fields = fieldsFor(type)
   const ticks = TICKS.filter((tick) => shows(leg, tick))
-  const times = formatLegTimes(leg)
-
-  const saveTimes = async (changes) => {
-    try {
-      await patchAsync(changes)
-      setTimesProblem(null)
-      setEditingTimes(false)
-    } catch (caught) {
-      setTimesProblem(hasStatus(caught, 422) ? TIMES_REFUSED : '發生錯誤')
-    }
-  }
 
   const promote = async () => {
     try {
@@ -256,6 +127,7 @@ export function LegCard({ leg, roundTrip = false, backupNumber = null, entry = n
   return (
     <article className="rounded-md border border-border bg-surface p-3">
       <div className="flex items-start justify-between gap-2">
+        {handle}
         <div className="min-w-0 flex-1">
           {isBackup && (
             <p className="m-0 flex items-center gap-1 text-xs font-semibold text-text-muted">
@@ -293,29 +165,7 @@ export function LegCard({ leg, roundTrip = false, backupNumber = null, entry = n
               </span>
             </h3>
           )}
-          <p className="m-0 flex items-center gap-1 text-sm text-text-muted">
-            {times ? <span>{times}</span> : <span className="text-text-faint">未定時間</span>}
-            <button
-              type="button"
-              aria-label="編輯時間"
-              onClick={() => setEditingTimes(!editingTimes)}
-              className={editButton}
-              style={{ minHeight: 0 }}
-            >
-              ✎
-            </button>
-          </p>
-          {editingTimes && (
-            <TimesEditor
-              leg={leg}
-              onSave={saveTimes}
-              onCancel={() => {
-                setEditingTimes(false)
-                setTimesProblem(null)
-              }}
-              problem={timesProblem}
-            />
-          )}
+          <EntryTimes entry={leg} day={day} onSave={patchAsync} />
           <Problem>{promoteProblem}</Problem>
         </div>
         <TypeSelect
@@ -323,8 +173,9 @@ export function LegCard({ leg, roundTrip = false, backupNumber = null, entry = n
           onChange={(transport_type) => patch({ transport_type })}
           className="shrink-0 py-1"
         />
-        <LegMenu
+        <EntryMenu
           leg={leg}
+          leading={menuActions}
           roundTrip={roundTrip}
           deleteLabel={isBackup ? '刪除備案' : '刪除這段'}
           onPatch={patch}
@@ -384,7 +235,26 @@ export function LegCard({ leg, roundTrip = false, backupNumber = null, entry = n
           <div className="mt-2">
             <PackingListLink leg={leg} onLink={(packing_list_id) => patchAsync({ packing_list_id })} />
           </div>
-          <Backups leg={leg} ticketTypes={ticketTypes} actions={actions} />
+          <Backups leg={leg}>
+            {(backup, number) => (
+              <LegCard
+                key={backup.id}
+                leg={backup}
+                backupNumber={number}
+                entry={leg}
+                day={day}
+                ticketTypes={ticketTypes}
+                actions={actions}
+              />
+            )}
+            <AddLeg
+              label="+ 新增備案"
+              startFrom={leg}
+              day={day}
+              ticketTypes={ticketTypes}
+              onAdd={(payload) => actions.addBackup.mutateAsync({ legId: leg.id, payload })}
+            />
+          </Backups>
         </>
       )}
 
@@ -456,10 +326,19 @@ function AddField({ type, field, value, ticketTypes, onChange }) {
  * and a 顯示 checkbox for each optional tick and code, starting at the type's
  * default. Times are optional. The booking code and 備註 are filled in on the
  * card. `startFrom`, on + 新增備案, is the entry whose places and departure the
- * form opens with, as they are at that moment.
+ * form opens with, as they are at that moment. `day` is the day it goes on, on a
+ * 多日 trip. With `onClose` the form is open from the start, and its owner takes
+ * it away.
  */
-export function AddLeg({ label = '+ 新增一段', startFrom = null, ticketTypes, onAdd }) {
-  const [open, setOpen] = useState(false)
+export function AddLeg({
+  label = '+ 新增一段',
+  startFrom = null,
+  day = null,
+  ticketTypes,
+  onAdd,
+  onClose = null,
+}) {
+  const [open, setOpen] = useState(Boolean(onClose))
   const [type, setType] = useState('')
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
@@ -479,7 +358,8 @@ export function AddLeg({ label = '+ 新增一段', startFrom = null, ticketTypes
     setValues({})
     setFlags({})
     setProblem(null)
-    setOpen(false)
+    if (onClose) onClose()
+    else setOpen(false)
   }
 
   const start = () => {
@@ -523,7 +403,7 @@ export function AddLeg({ label = '+ 新增一段', startFrom = null, ticketTypes
       await onAdd(payload)
       reset()
     } catch (caught) {
-      setProblem(hasStatus(caught, 422) ? TIMES_REFUSED : '發生錯誤')
+      setProblem(hasStatus(caught, 422) ? timesRefused('transport') : '發生錯誤')
     }
   }
 
@@ -536,7 +416,7 @@ export function AddLeg({ label = '+ 新增一段', startFrom = null, ticketTypes
   }
   const optional = type ? toggleableFlags(type) : []
   return (
-    <div className="rounded-md border border-dashed border-border-strong p-3">
+    <div className="w-full rounded-md border border-dashed border-border-strong p-3">
       <TypeSelect value={type} onChange={pickType} placeholder="選擇類型" autoFocus />
       {type && (
         <>
@@ -558,7 +438,13 @@ export function AddLeg({ label = '+ 新增一段', startFrom = null, ticketTypes
             />
           </div>
           <div className="mt-2">
-            <TimesInputs departs={departs} arrives={arrives} onDeparts={setDeparts} onArrives={setArrives} />
+            <TimesInputs
+              day={day}
+              departs={departs}
+              arrives={arrives}
+              onDeparts={setDeparts}
+              onArrives={setArrives}
+            />
           </div>
           {fieldsFor(type).length > 0 && (
             <div className="mt-2 flex flex-wrap items-center gap-2">
