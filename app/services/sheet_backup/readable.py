@@ -6,10 +6,11 @@ mirrored below as constants; times are Asia/Taipei. Each builder returns a
 matrix of cells, and nothing here talks to Google.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 
-from app.constants import TAIPEI, Kind, Leg, Status
+from app.constants import TAIPEI, EntryType, Kind, Leg, Status, TripShape
 from app.models import (
     PackingItem,
     PackingList,
@@ -20,6 +21,7 @@ from app.models import (
     TripLeg,
 )
 from app.services.domain.leg_types import enabled_labels, shows
+from app.services.domain.trip_days import entries_of
 
 # --- labels.js, mirrored ----------------------------------------------------
 
@@ -31,6 +33,7 @@ TIMING_LABELS = {
     "just_before": "出發前",
 }
 NEED_LABELS = {"need": "需要", "bring": "需帶", "buy": "需買"}
+ENTRY_TYPE_LABELS = {"spot": "景點", "lodging": "住宿"}
 LEG_LABELS = {"outbound": "去程", "return": "回程"}
 ADVANCE_TICKET_LABELS = {True: "需要", False: "不需要"}
 KIND_LABELS = {"template": "範本", "saved": "保存", "free": "一般"}
@@ -123,6 +126,8 @@ ITEM_HEADERS = ["類別", "項目", "細節", "需求", "數量", "已打包數�
 LEG_HEADERS = ["出發地點", "目的地", "出發時間", "抵達時間", "類型", "方向", "交通工具", "車號",
                "座位", "價錢", "車票類型", "已訂票", "已付款", "已取票", "訂票代碼", "備註",
                "打包清單"]
+#: A multi-day trip's: 出發地點 is also where a spot or a sleep is.
+DAY_HEADERS = [*LEG_HEADERS, "同行", "房型", "房號"]
 TRANSPORT_HEADERS = ["目標起點", "目標終點", "交通工具", "提前買票", "方向", "起點", "終點",
                      "實際起點", "實際終點", "價錢", "時間", "班次間隔", "平日班次",
                      "假日班次", "路線圖", "時刻表", "即時動態", "備註"]
@@ -172,10 +177,13 @@ def _label_cell(leg: TripLeg, label: str) -> str:
 def _shown(leg: TripLeg, field: str):
     """A field's value when the entry's type shows it; a hidden one is kept in
     the row but, as on screen, not shown."""
-    return _text(getattr(leg, field)) if shows(leg, field) else ""
+    shown = shows(leg, field) or (field == "price" and leg.entry_type == EntryType.LODGING)
+    return _text(getattr(leg, field)) if shown else ""
 
 
 def _type_cell(leg: TripLeg) -> str:
+    if leg.entry_type != EntryType.TRANSPORT:
+        return ENTRY_TYPE_LABELS[leg.entry_type]
     label = TRANSPORT_TYPE_LABELS[leg.transport_type]
     if leg.ride_type and shows(leg, "ride_type"):
         return f"{label} · {RIDE_TYPE_LABELS[leg.ride_type]}"
@@ -184,8 +192,8 @@ def _type_cell(leg: TripLeg) -> str:
 
 def leg_row(leg: TripLeg) -> list:
     return [
-        leg.from_place,
-        leg.to_place,
+        leg.from_place or leg.place,
+        _text(leg.to_place),
         taipei(leg.departs_at),
         taipei(leg.arrives_at),
         _type_cell(leg),
@@ -209,19 +217,39 @@ def _leg_order(leg: TripLeg) -> tuple:
     return (leg.departs_at is None, leg.departs_at or datetime.min.replace(tzinfo=TAIPEI), leg.id)
 
 
-def _leg_rows(leg: TripLeg) -> list[list]:
+def day_row(leg: TripLeg) -> list:
+    return [*leg_row(leg), _text(leg.companions), _text(leg.room_type), _text(leg.room_number)]
+
+
+def _leg_rows(leg: TripLeg, row: Callable[[TripLeg], list] = leg_row) -> list[list]:
     """An entry's row, then a row per 備案, marked in its first cell."""
     backups = (
-        [f"備案：{backup.from_place}", *leg_row(backup)[1:]]
+        [f"備案：{backup.from_place or backup.place}", *row(backup)[1:]]
         for backup in sorted(leg.backups, key=_leg_order)
     )
-    return [leg_row(leg), *backups]
+    return [row(leg), *backups]
+
+
+def _day_blocks(trip: Trip) -> list[list]:
+    """A multi-day trip's days, each with its date, title and remark, then its
+    entries in the order they were put in."""
+    rows = []
+    for day in sorted(trip.days, key=lambda day: day.position):
+        rows += [
+            [],
+            [f"Day {day.position + 1} · {day.date.isoformat()}", _text(day.title)],
+            ["備註", _text(day.notes)],
+            DAY_HEADERS,
+            *(row for leg in entries_of(trip, day) for row in _leg_rows(leg, day_row)),
+        ]
+    return rows
 
 
 def trip_matrix(trip: Trip) -> list[list]:
     """The trip's header block with its overall remark, then its legs in
     departure order: one block on a one-way trip, a 去程 block and a 回程 block
-    on a round trip, each with its title and remark."""
+    on a round trip, a block per day on a multi-day one, each with its title and
+    remark."""
     legs: list[TripLeg] = sorted(trip.legs, key=_leg_order)
     header = [
         [trip.name],
@@ -230,7 +258,9 @@ def trip_matrix(trip: Trip) -> list[list]:
         ["車票", TICKET_STATUS_LABELS[trip.ticket_status]],
         ["備註", _text(trip.notes)],
     ]
-    if not trip.round_trip:
+    if trip.shape == TripShape.MULTI_DAY:
+        return [*header, *_day_blocks(trip)]
+    if trip.shape == TripShape.ONE_WAY:
         return [*header, [], LEG_HEADERS, *(row for leg in legs for row in _leg_rows(leg))]
     sections = (
         (Leg.OUTBOUND, trip.outbound_title, trip.outbound_notes),

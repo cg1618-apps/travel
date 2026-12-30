@@ -11,7 +11,8 @@ this way lives in `notes/decisions/`.
 These live in `app/services/domain/`, not in the routers: kinds, usage and the
 自動保存 queue in `auto_save.py`, the copy and reset rules in `packing.py`, the
 whole-order rule in `ordering.py`, the
-common-options rules in `labels.py` and the trip-copy rule in `trip.py`. The sheet importer is `app/services/sheet_import/`. A router owns
+common-options rules in `labels.py`, the trip-copy rule in `trip.py` and the
+rules about a trip's days in `trip_days.py`. The sheet importer is `app/services/sheet_import/`. A router owns
 wiring and status codes; a rule reimplemented in a second endpoint is a rule
 with two answers.
 
@@ -223,7 +224,7 @@ resets**, as with a packing list.
 
 | Carries | Resets |
 | --- | --- |
-| trip `notes` (unless the request sends its own), `round_trip`, `outbound_title`, `outbound_notes`, `return_title`, `return_notes`; each leg's `from_place`, `to_place`, `transport_type`, `direction`, `ride_type`, `section`, the four `has_*` switches, `service`, `service_number`, `price`, `ticket_type`, `notes`, its times, shifted, and its backups, copied the same way | trip `ticket_status` → `not_bought`, `done` → `false`; each leg's and backup's `booked`, `paid`, `collected` → `false`; `booking_code`, `seat`, `packing_list_id` → null |
+| trip `notes` (unless the request sends its own), `shape`, `outbound_title`, `outbound_notes`, `return_title`, `return_notes`; the days, with their titles and remarks; each leg's `entry_type`, day and `position`, `from_place`, `to_place`, `place`, `companions`, `room_type`, `transport_type`, `direction`, `ride_type`, `section`, the four `has_*` switches, `service`, `service_number`, `price`, `ticket_type`, `notes`, its times, shifted, and its backups, copied the same way | trip `ticket_status` → `not_bought`, `done` → `false`; each leg's and backup's `booked`, `paid`, `collected` → `false`; `booking_code`, `seat`, `room_number`, `packing_list_id` → null |
 
 The name and `kind` come from the request. The source's own `kind`, `usage`,
 `archive_note` and `visibility` are not copied, so a copy of a template is a
@@ -237,7 +238,8 @@ backup moves by the whole days between it and the Taipei day of the earliest
 `departs_at` among the source's entries, so clock times and the gaps between
 legs survive; Taiwan keeps no daylight saving. A backup never decides the
 anchor, even when it leaves first. The shift may be negative. An untimed leg copies untimed.
-**`start_date` is required only when some leg has a `departs_at`**: a source
+A 多日 trip is anchored on its own `start_date` instead, so its copy always needs
+one. **Otherwise `start_date` is required only when some leg has a `departs_at`**: a source
 with no legs, or only legs without one, needs none, and its times (an
 `arrives_at` alone, say) copy unmoved.
 
@@ -324,10 +326,11 @@ other shelf and touches no 自動保存 slot, and moving a trip to 過去使用 
 not mark it. A new trip and every copy start not done and `not_bought` — both
 are state, not definition, so neither carries.
 
-## One-way and round trips
+## The shape: one-way, round trip, multi-day
 
-A trip is **單程** (`round_trip: false`, every new trip) or **來回**
-(`round_trip: true`).
+A trip's **`shape`** is **單程** `one_way` (every new trip unless it says
+otherwise), **來回** `round_trip` or **多日** `multi_day`, which has its own
+section below.
 
 - **Either way `notes` is the trip's overall 備註**, so nothing moves when the
   trip is switched.
@@ -345,6 +348,55 @@ A trip is **單程** (`round_trip: false`, every new trip) or **來回**
   as lost. Move or delete them first; clearing them in the same request counts.
   On success every `section` becomes null; `outbound_title` and
   `outbound_notes` are kept but not shown, and come back with the round trip.
+- **Turning into 多日** puts every entry on a day by date, from the earliest
+  entry's day to the last one's; entries with no time go at the end of Day 1.
+  `start_date` must be sent only when no entry has a time, and one sent when
+  they do then moves the whole trip to it. Refused past 60 days, and from a round
+  trip while either section has a title or remark, which would be hidden.
+- **Leaving 多日** is refused while the trip has a spot or a sleep, or any day has
+  a title or remark. Otherwise the days go, the entries keep their times, and on
+  a round trip they are all in 去程.
+
+## Days: multi-day trips
+
+A 多日 trip has 1 to 60 days, each with an optional title and remark, and every
+entry is on one. The rules are `app/services/domain/trip_days.py`.
+
+**An entry is 交通, 景點 or 住宿** (`entry_type`), fixed once created. 景點 and
+住宿 exist only here.
+
+| Kind | Has, besides its times, 備註, packing list and 備案 |
+| --- | --- |
+| `transport` | Everything under "Trip entries and their types". |
+| `spot` | `place` (required), `companions`. |
+| `lodging` | `place` (required), `room_type`, `room_number`, `companions`, `price`, `booking_code`. |
+
+A field of another kind is refused. Spots and sleeps have no ticks, so they never
+keep a trip from ready. Their start and end are each optional and neither is
+filled from the other.
+
+**Order.** An entry's time is its start, else its end.
+
+- **Timed entries of a day always read in time order**; equal times may be in
+  either order. **An untimed entry sits wherever it is put**, between two timed
+  ones included.
+- A new entry goes at the end of the day, or after the entry `after_id` names.
+- A timed entry that is added, given another time, moved in or promoted keeps the
+  place asked for, or the one it has, if that is in time order. Otherwise it goes
+  directly before the first later timed entry, or at the end. So an untimed entry
+  stays with whatever it follows.
+- Clearing a time leaves the entry where it is. An order that puts timed entries
+  out of time order is refused.
+
+**Dates.** A day's date is `start_date` plus its position.
+
+- A start is on the day the entry is on. An end may be on a later one — a
+  check-out, a night train — but not an earlier one.
+- **Whatever changes a day's date moves the times of its entries and their
+  backups by as many days**: changing `start_date`, or adding, deleting or
+  reordering days. Moving an entry to another day does the same to that entry.
+- Deleting a day deletes its entries. The last day cannot be deleted.
+- The trip starts at Day 1, for the dashboard and for a copy.
 
 ## Backups (備案)
 
@@ -357,7 +409,9 @@ per-type rules (`trip_leg.backup_of_id` names the entry it stands in for).
   trip's dates and is not on the dashboard. A backup is a plan B, and a plan B
   nobody booked must not hold up a trip whose plan A is settled.
 - **One level only.** A backup of a backup is refused.
-- **It has no section and no packing list.** It sits under its entry, wherever
+- **It is the same `entry_type` as its entry**, and on a multi-day trip its times
+  follow the same rule about the entry's day.
+- **It has no section, no day and no packing list.** It sits under its entry, wherever
   that entry is; a section sent for it is stored as null, as on a one-way trip.
   Linking a list is refused: a list's date comes from the leg that links it, and
   that must be the journey actually planned. The database holds both rules
@@ -367,7 +421,7 @@ per-type rules (`trip_leg.backup_of_id` names the entry it stands in for).
 - **Any backup can become the main option** (設為主要), and the entry's option
   then becomes that backup. Everything about the option goes with it: places,
   times, type, fields, ticks, switches, booking code and remark. What stays is
-  what describes the journey rather than one way of making it, the section and
+  what describes the journey rather than one way of making it, the section or day and
   the linked packing list, so a list's date follows the newly chosen option. The
   trip's other backups stay as they are. Doing it again swaps back. What was
   uncounted now counts, so a done trip the new option leaves not ready has `done`
@@ -440,7 +494,8 @@ calendar day in Asia/Taipei, not the server's and not UTC's, so a 00:30 Taipei
 departure is that day and not the previous one. The list's own `departure_at`
 is ignored while the link exists **and the leg has a `departs_at`**, and is
 used again, unchanged, once the link is gone or the leg's time is cleared. A
-list no leg links, or one linked to an untimed leg, keeps its own date. Reads
+list linked to an untimed entry of a 多日 trip takes that day's date. A list no
+leg links, or one linked to an untimed leg of any other trip, keeps its own. Reads
 report which one applied as `departure_source`.
 
 ## Common options

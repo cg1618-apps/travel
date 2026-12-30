@@ -152,7 +152,7 @@ def test_promoting_twice_puts_the_first_option_back(client, trip):
 
 
 def test_the_packing_list_and_the_section_stay_with_the_main_entry(client, trip):
-    client.patch(f"/api/trips/{trip['id']}", json={"round_trip": True})
+    client.patch(f"/api/trips/{trip['id']}", json={"shape": "round_trip"})
     packing_list = client.post("/api/packing-lists", json={"name": "去東京"}).json()
     entry = add_entry(
         client,

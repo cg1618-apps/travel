@@ -153,3 +153,20 @@ class TicketStatus(StrEnum):
     NOT_BOUGHT = "not_bought"
     NOT_NEEDED = "not_needed"
     BOUGHT = "bought"
+
+
+class TripShape(StrEnum):
+    """單程, 來回 or 多日. One value, so a trip is never two of them."""
+
+    ONE_WAY = "one_way"
+    ROUND_TRIP = "round_trip"
+    MULTI_DAY = "multi_day"
+
+
+class EntryType(StrEnum):
+    """交通, 景點 or 住宿. Which fields each has is
+    `app.services.domain.entry_types`."""
+
+    TRANSPORT = "transport"
+    SPOT = "spot"
+    LODGING = "lodging"

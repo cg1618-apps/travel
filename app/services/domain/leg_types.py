@@ -123,7 +123,9 @@ def ride_type_refusal(transport_type: str, ride_type: str | None) -> str | None:
 
 def enabled_labels(leg) -> list[str]:
     """The labels this entry shows a tick for: its type has them and its
-    `has_*` switch is on."""
+    `has_*` switch is on. None on a spot or a sleep, which has no type."""
+    if leg.transport_type is None:
+        return []
     flags = LEG_TYPES[TransportType(leg.transport_type)].flags
     return [
         label
@@ -139,4 +141,4 @@ def unticked_labels(leg) -> list[str]:
 
 def shows(leg, field: str) -> bool:
     """Whether this entry's type shows `field` (an API field name)."""
-    return field in LEG_TYPES[TransportType(leg.transport_type)].fields
+    return leg.transport_type is not None and field in LEG_TYPES[TransportType(leg.transport_type)].fields

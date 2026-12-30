@@ -12,13 +12,15 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
-from app.constants import Kind, LabelKind, Usage
+from app.constants import EntryType, Kind, LabelKind, TripShape, Usage
 from app.database import get_db
-from app.models import PackingList, Trip, TripLeg
+from app.models import PackingList, Trip, TripDay, TripLeg
 from app.schemas.trip import (
     TripBackupResponse,
     TripCreate,
     TripCreated,
+    TripDayCreate,
+    TripDayUpdate,
     TripIds,
     TripIndex,
     TripLegCreate,
@@ -26,6 +28,7 @@ from app.schemas.trip import (
     TripLegUpdate,
     TripResponse,
     TripUpdate,
+    WholeOrder,
     arrival_refusal,
     fill_arrival,
 )
@@ -36,6 +39,7 @@ from app.services.domain.auto_save import (
     apply_kind,
     evict_next,
 )
+from app.services.domain.entry_types import field_refusals
 from app.services.domain.labels import remember_label
 from app.services.domain.leg_types import (
     FLAGS,
@@ -43,9 +47,10 @@ from app.services.domain.leg_types import (
     flag_refusals,
     ride_type_refusal,
 )
+from app.services.domain.ordering import OrderRefused, apply_order, check_order
 from app.services.domain.trip import (
-    RoundTripRefused,
-    apply_round_trip,
+    ShapeRefused,
+    apply_shape,
     copy_legs,
     is_ready,
     needs_start_date,
@@ -53,6 +58,17 @@ from app.services.domain.trip import (
     promote_backup,
     section_for,
     settle_done,
+)
+from app.services.domain.trip_days import (
+    DayRefused,
+    arrange_days,
+    check_day_count,
+    entries_of,
+    in_time_order,
+    move_start,
+    put_in_day,
+    shift_entries,
+    time_refusal,
 )
 
 router = APIRouter(tags=["Trips"])
@@ -66,12 +82,27 @@ START_DATE_REQUIRED = "start_date is required to copy a trip with legs."
 BACKUP_OF_A_BACKUP = "A backup cannot have backups of its own."
 BACKUP_WITH_A_LIST = "A backup cannot link a packing list."
 ONLY_A_BACKUP = "Only a backup can become the main entry."
+BACKUP_OF_ANOTHER_TYPE = "A backup must be the same entry_type as its entry."
+BACKUP_WITH_A_DAY = "A backup is on its entry's day and has no day_id of its own."
+DAY_NOT_FOUND = "Trip day not found."
+DAY_REQUIRED = "day_id is required on a multi-day trip."
+DAY_NOT_ON_TRIP = "That day is not on this trip."
+NO_DAYS = "Only a multi-day trip has days, spots and sleeps."
+NO_START_DATE = "Only a multi-day trip has a start_date."
+NEW_NEEDS_START_DATE = "start_date is required for a multi-day trip."
+ENTRY_TYPE_FIXED = "An entry's entry_type cannot change."
+AFTER_NOT_ON_DAY = "after_id must be an entry on the same day."
+AFTER_NOT_ON_TRIP = "after_id must be a day of this trip."
+OUT_OF_TIME_ORDER = "The order puts timed entries out of time order."
+SECTION_TEXTS = ("outbound_title", "outbound_notes", "return_title", "return_notes")
 
 
 def _trips_query():
     legs = selectinload(Trip.legs)
     return select(Trip).options(
-        legs.selectinload(TripLeg.packing_list), legs.selectinload(TripLeg.backups)
+        selectinload(Trip.days),
+        legs.selectinload(TripLeg.packing_list),
+        legs.selectinload(TripLeg.backups),
     )
 
 
@@ -87,6 +118,35 @@ def _get_leg(db: Session, leg_id: int) -> TripLeg:
     if leg is None:
         raise HTTPException(status_code=404, detail=LEG_NOT_FOUND)
     return leg
+
+
+def _unprocessable(detail: str) -> HTTPException:
+    return HTTPException(status_code=422, detail=detail)
+
+
+def _day_of(trip: Trip, day_id: int | None) -> TripDay | None:
+    """The day an entry of this trip goes on: one of its own on a multi-day
+    trip, none on any other."""
+    if trip.shape != TripShape.MULTI_DAY:
+        if day_id is not None:
+            raise _unprocessable(NO_DAYS)
+        return None
+    if day_id is None:
+        raise _unprocessable(DAY_REQUIRED)
+    for day in trip.days:
+        if day.id == day_id:
+            return day
+    raise _unprocessable(DAY_NOT_ON_TRIP)
+
+
+def _index_after(rows: list, after_id: int | None, refusal: str) -> int | None:
+    """One past the row `after_id` names; None, the end, when it names none."""
+    if after_id is None:
+        return None
+    for index, row in enumerate(rows):
+        if row.id == after_id:
+            return index + 1
+    raise _unprocessable(refusal)
 
 
 def _check_link(db: Session, packing_list_id: int | None, *, excluding: int | None = None) -> None:
@@ -180,17 +240,26 @@ def create_trip(payload: TripCreate, db: Session = Depends(get_db)):
         if needs_start_date(source) and payload.start_date is None:
             raise HTTPException(status_code=422, detail=START_DATE_REQUIRED)
 
-    trip = Trip(**payload.model_dump(exclude={"copy_from_id", "start_date"}))
+    elif payload.shape == TripShape.MULTI_DAY and payload.start_date is None:
+        raise _unprocessable(NEW_NEEDS_START_DATE)
+
+    trip = Trip(
+        **payload.model_dump(exclude={"copy_from_id", "start_date", "shape", "day_count"}),
+        shape=source.shape if source is not None else payload.shape,
+    )
+    if trip.shape == TripShape.MULTI_DAY:
+        trip.start_date = payload.start_date
     if source is not None:
         if "notes" not in payload.model_fields_set:
             trip.notes = source.notes
-        # The shape carries, so the copied legs' sections still mean something;
+        # The shape and its texts carry, so the copied legs' sections still mean something;
         # `ticket_status` and `done` are state and start over.
-        trip.round_trip = source.round_trip
         trip.outbound_title = source.outbound_title
         trip.outbound_notes = source.outbound_notes
         trip.return_title = source.return_title
         trip.return_notes = source.return_notes
+    elif trip.shape == TripShape.MULTI_DAY:
+        trip.days = [TripDay(position=i) for i in range(payload.day_count)]
     db.add(trip)
     db.flush()
 
@@ -217,17 +286,19 @@ def update_trip(trip_id: int, payload: TripUpdate, db: Session = Depends(get_db)
         raise HTTPException(status_code=422, detail=str(refused)) from None
     except AutoSaveFull as full:
         raise HTTPException(status_code=409, detail=_refusal(full.slot)) from None
-    if "round_trip" in changes:
+    start_date = changes.pop("start_date", None)
+    if "shape" in changes:
+        texts = {name: changes.get(name, getattr(trip, name)) for name in SECTION_TEXTS}
         try:
-            apply_round_trip(
-                trip,
-                changes.pop("round_trip"),
-                return_title=changes.get("return_title", trip.return_title),
-                return_notes=changes.get("return_notes", trip.return_notes),
-            )
-        except RoundTripRefused as refused:
+            apply_shape(db, trip, changes.pop("shape"), texts, start_date)
+        except (ShapeRefused, DayRefused) as refused:
             db.rollback()
-            raise HTTPException(status_code=422, detail=str(refused)) from None
+            raise _unprocessable(str(refused)) from None
+    if start_date is not None:
+        if trip.shape != TripShape.MULTI_DAY:
+            db.rollback()
+            raise _unprocessable(NO_START_DATE)
+        move_start(trip, start_date)
     done = changes.pop("done", None)
     for field, value in changes.items():
         setattr(trip, field, value)
@@ -251,18 +322,117 @@ def delete_trip(trip_id: int, db: Session = Depends(get_db)):
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+# --- days ---------------------------------------------------------------------
+
+
+def _get_day(db: Session, day_id: int) -> tuple[Trip, TripDay]:
+    """The day, and its trip loaded whole: changing one day can move them all."""
+    day = db.get(TripDay, day_id)
+    if day is None:
+        raise HTTPException(status_code=404, detail=DAY_NOT_FOUND)
+    return _get_trip(db, day.trip_id), day
+
+
+def _saved(db: Session, trip: Trip) -> Trip:
+    """Commit, and read the trip back in its new order."""
+    db.commit()
+    db.expire_all()
+    return _get_trip(db, trip.id)
+
+
+@router.post("/api/trips/{trip_id}/days", response_model=TripResponse, status_code=201)
+def create_day(trip_id: int, payload: TripDayCreate, db: Session = Depends(get_db)):
+    """Answers with the whole trip, as the order writes do: every later day has
+    a new date, and the entries on it new times."""
+    trip = _get_trip(db, trip_id)
+    if trip.shape != TripShape.MULTI_DAY:
+        raise _unprocessable(NO_DAYS)
+    days = list(trip.days)
+    try:
+        check_day_count(len(days) + 1)
+    except DayRefused as refused:
+        raise _unprocessable(str(refused)) from None
+    index = _index_after(days, payload.after_id, AFTER_NOT_ON_TRIP)
+    day = TripDay(title=payload.title, notes=payload.notes)
+    days.insert(len(days) if index is None else index, day)
+    arrange_days(trip, days)
+    trip.days.append(day)
+    return _saved(db, trip)
+
+
+@router.put("/api/trips/{trip_id}/days/order", response_model=TripResponse)
+def order_days(trip_id: int, payload: WholeOrder, db: Session = Depends(get_db)):
+    trip = _get_trip(db, trip_id)
+    known = {day.id: day for day in trip.days}
+    try:
+        check_order(payload.ids, known, noun="day", where="on this trip")
+    except OrderRefused as refused:
+        raise _unprocessable(str(refused)) from None
+    arrange_days(trip, [known[day_id] for day_id in payload.ids])
+    return _saved(db, trip)
+
+
+@router.patch("/api/trip-days/{day_id}", response_model=TripResponse)
+def update_day(day_id: int, payload: TripDayUpdate, db: Session = Depends(get_db)):
+    trip, day = _get_day(db, day_id)
+    for field, value in payload.model_dump(exclude_unset=True).items():
+        setattr(day, field, value)
+    return _saved(db, trip)
+
+
+@router.delete("/api/trip-days/{day_id}", status_code=204)
+def delete_day(day_id: int, db: Session = Depends(get_db)):
+    """Its entries go with it, by cascade, and every later day moves up one."""
+    trip, day = _get_day(db, day_id)
+    days = [other for other in trip.days if other is not day]
+    try:
+        check_day_count(len(days))
+    except DayRefused as refused:
+        raise _unprocessable(str(refused)) from None
+    arrange_days(trip, days)
+    db.delete(day)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.put("/api/trip-days/{day_id}/order", response_model=TripResponse)
+def order_entries(day_id: int, payload: WholeOrder, db: Session = Depends(get_db)):
+    trip, day = _get_day(db, day_id)
+    known = {leg.id: leg for leg in entries_of(trip, day)}
+    try:
+        check_order(payload.ids, known, noun="entry", where="on this day")
+    except OrderRefused as refused:
+        raise _unprocessable(str(refused)) from None
+    if not in_time_order([known[leg_id] for leg_id in payload.ids]):
+        raise _unprocessable(OUT_OF_TIME_ORDER)
+    apply_order(known, payload.ids)
+    return _saved(db, trip)
+
+
 # --- legs -------------------------------------------------------------------
 
 
 @router.post("/api/trips/{trip_id}/legs", response_model=TripLegResponse, status_code=201)
 def create_leg(trip_id: int, payload: TripLegCreate, db: Session = Depends(get_db)):
-    trip = db.get(Trip, trip_id)
-    if trip is None:
-        raise HTTPException(status_code=404, detail=TRIP_NOT_FOUND)
+    trip = _get_trip(db, trip_id)
+    day = _day_of(trip, payload.day_id)
+    index = None
+    if day is None:
+        if payload.entry_type != EntryType.TRANSPORT:
+            raise _unprocessable(NO_DAYS)
+        if payload.after_id is not None:
+            raise _unprocessable(AFTER_NOT_ON_DAY)
+    else:
+        refusal = time_refusal(day, payload.departs_at, payload.arrives_at)
+        if refusal:
+            raise _unprocessable(refusal)
+        index = _index_after(entries_of(trip, day), payload.after_id, AFTER_NOT_ON_DAY)
     _check_link(db, payload.packing_list_id)
-    fields = payload.model_dump()
+    fields = payload.model_dump(exclude={"after_id"})
     fields["section"] = section_for(trip, payload.section)
     leg = TripLeg(trip_id=trip_id, **fields)
+    if day is not None:
+        put_in_day(trip, day, leg, index)
     db.add(leg)
     remember_label(db, LabelKind.TICKET_TYPE, leg.ticket_type)
     settle_done(db, trip)
@@ -280,9 +450,17 @@ def create_backup(leg_id: int, payload: TripLegCreate, db: Session = Depends(get
         raise HTTPException(status_code=422, detail=BACKUP_OF_A_BACKUP)
     if payload.packing_list_id is not None:
         raise HTTPException(status_code=422, detail=BACKUP_WITH_A_LIST)
+    if payload.entry_type != leg.entry_type:
+        raise _unprocessable(BACKUP_OF_ANOTHER_TYPE)
+    if payload.day_id is not None or payload.after_id is not None:
+        raise _unprocessable(BACKUP_WITH_A_DAY)
+    if leg.day is not None:
+        refusal = time_refusal(leg.day, payload.departs_at, payload.arrives_at)
+        if refusal:
+            raise _unprocessable(refusal)
     # A backup has no section of its own, whatever was sent, as a one-way
     # trip's entry has none.
-    fields = payload.model_dump(exclude={"section"})
+    fields = payload.model_dump(exclude={"section", "day_id", "after_id"})
     backup = TripLeg(trip_id=leg.trip_id, backup_of_id=leg.id, **fields)
     db.add(backup)
     remember_label(db, LabelKind.TICKET_TYPE, backup.ticket_type)
@@ -301,6 +479,9 @@ def promote_leg(leg_id: int, db: Session = Depends(get_db)):
         raise HTTPException(status_code=422, detail=ONLY_A_BACKUP)
     entry = _get_leg(db, backup.backup_of_id)
     promote_backup(backup, entry)
+    if entry.day is not None:
+        # Its time changed, so its place in the day may have to.
+        put_in_day(entry.trip, entry.day, entry, entries_of(entry.trip, entry.day).index(entry))
     settle_done(db, entry.trip)
     db.commit()
     db.expire_all()
@@ -314,12 +495,19 @@ def _leg_refusals(leg: TripLeg, changes: dict) -> list[str]:
     type changes, every switch the body does not name from the new type's
     defaults.
     """
+    refusals = field_refusals(leg.entry_type, changes)
+    if changes.pop("entry_type", leg.entry_type) != leg.entry_type:
+        refusals.append(ENTRY_TYPE_FIXED)
+    if leg.backup_of_id is not None and changes.get("packing_list_id") is not None:
+        refusals.append(BACKUP_WITH_A_LIST)
     departs = changes.get("departs_at", leg.departs_at)
     arrives = changes.get("arrives_at", leg.arrives_at)
+    if leg.entry_type != EntryType.TRANSPORT:
+        return refusals + [r for r in [arrival_refusal(departs, arrives)] if r]
     filled = fill_arrival(departs, arrives)
     if filled is not arrives:
         changes["arrives_at"] = filled
-    refusals = [r for r in [arrival_refusal(departs, filled)] if r]
+    refusals += [r for r in [arrival_refusal(departs, filled)] if r]
 
     transport_type = changes.get("transport_type", leg.transport_type)
     if transport_type != leg.transport_type:
@@ -332,17 +520,41 @@ def _leg_refusals(leg: TripLeg, changes: dict) -> list[str]:
         ride = ride_type_refusal(transport_type, changes["ride_type"])
         if ride:
             refusals.append(ride)
-    if leg.backup_of_id is not None and changes.get("packing_list_id") is not None:
-        refusals.append(BACKUP_WITH_A_LIST)
     return refusals
+
+
+def _move_to_day(db: Session, leg: TripLeg, changes: dict) -> tuple[TripDay | None, int | None]:
+    """Take `day_id` out of `changes` and move the entry's times to that day;
+    return the day the entry will be on and the place in it to ask for.
+
+    The times move before the body's own are judged and set, so a body naming
+    both a day and a time means that time on that day.
+    """
+    day_id = changes.pop("day_id", None)
+    if leg.backup_of_id is not None:
+        if day_id is not None:
+            raise _unprocessable(BACKUP_WITH_A_DAY)
+        return _get_leg(db, leg.backup_of_id).day, None
+    if day_id is None or day_id == leg.day_id:
+        current = entries_of(leg.trip, leg.day).index(leg) if leg.day is not None else None
+        return leg.day, current
+    day = _day_of(leg.trip, day_id)
+    shift_entries([leg], (day.date - leg.day.date).days)
+    return day, None
 
 
 @router.patch("/api/trip-legs/{leg_id}", response_model=TripLegResponse)
 def update_leg(leg_id: int, payload: TripLegUpdate, db: Session = Depends(get_db)):
     leg = _get_leg(db, leg_id)
     changes = payload.model_dump(exclude_unset=True)
+    day, index = _move_to_day(db, leg, changes)
     refusals = _leg_refusals(leg, changes)
+    if day is not None:
+        refusal = time_refusal(day, changes.get("departs_at"), changes.get("arrives_at"))
+        if refusal:
+            refusals.append(refusal)
     if refusals:
+        db.rollback()
         raise HTTPException(status_code=422, detail=" ".join(refusals))
     _check_link(db, changes.get("packing_list_id"), excluding=leg.id)
     if "section" in changes:
@@ -351,6 +563,8 @@ def update_leg(leg_id: int, payload: TripLegUpdate, db: Session = Depends(get_db
         )
     for field, value in changes.items():
         setattr(leg, field, value)
+    if day is not None and leg.backup_of_id is None:
+        put_in_day(leg.trip, day, leg, index)
     remember_label(db, LabelKind.TICKET_TYPE, leg.ticket_type)
     settle_done(db, leg.trip)
     _commit(db)

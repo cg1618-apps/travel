@@ -25,6 +25,7 @@ from app.models import (
     TransportOption,
     TransportRoute,
     Trip,
+    TripDay,
     TripLeg,
 )
 from app.routers.backup import get_sheet_client
@@ -98,7 +99,7 @@ def seeded(db_session):
     trip = Trip(name="彰化 ⇄ 台北", kind=Kind.FREE, usage=Usage.IN_USE, notes="中秋")
     old_trip = Trip(name="去年", kind=Kind.FREE, usage=Usage.PAST,
                     auto_saved_at=datetime(2026, 8, 1, tzinfo=timezone.utc),
-                    round_trip=True, return_title="回家", return_notes="記得\n帶傘",
+                    shape="round_trip", return_title="回家", return_notes="記得\n帶傘",
                     ticket_status="not_needed")
     db.add_all([trip, old_trip])
     db.flush()
@@ -119,6 +120,26 @@ def seeded(db_session):
                 ride_type="hail", direction="南下", has_booked=False, has_paid=False,
                 has_collected=False, has_booking_code=False),
     ])
+    plan = Trip(name="多日", usage=Usage.UNUSED, shape="multi_day", start_date=date(2026, 12, 20))
+    # Stored in reverse, so the days are not in id order.
+    plan.days = [TripDay(position=1, title="上野"), TripDay(position=0, notes="早起")]
+    db.add(plan)
+    db.flush()
+    second, first = plan.days
+    museum = TripLeg(trip_id=plan.id, day_id=first.id, position=0, entry_type="spot",
+                     place="博物館", companions="小明", has_booked=False, has_paid=False,
+                     has_collected=False, has_booking_code=False)
+    db.add_all([
+        museum,
+        TripLeg(trip_id=plan.id, day_id=first.id, position=1, entry_type="lodging", place="旅館",
+                room_type="雙人房", room_number="0808", price=3000, booking_code="0456",
+                has_booked=False, has_paid=False, has_collected=False,
+                departs_at=datetime(2026, 12, 20, 18, 0, tzinfo=TPE)),
+        TripLeg(trip_id=plan.id, day_id=second.id, position=0, from_place="上野", to_place="成田"),
+    ])
+    db.flush()
+    db.add(TripLeg(trip_id=plan.id, backup_of_id=museum.id, entry_type="spot", place="動物園",
+                   has_booked=False, has_paid=False, has_collected=False, has_booking_code=False))
     grouped = Note(group_name="住宿", title="訂房", description="第一行\n第二行", position=0)
     loose = Note(title="雜記", position=1)
     db.add_all([grouped, loose])
@@ -232,6 +253,7 @@ def test_after_a_restore_new_rows_take_fresh_ids(seeded, sheets):
         "note": Note(title="新"),
         "note_link": NoteLink(note_id=a_plain_note, url="https://example.invalid/new"),
         "trip": Trip(name="新"),
+        "trip_day": TripDay(trip_id=a_trip, position=0),
         "trip_leg": TripLeg(trip_id=a_trip, from_place="a", to_place="b",
                             departs_at=NOW, arrives_at=NOW + timedelta(hours=1)),
     }
@@ -288,7 +310,7 @@ def test_a_dry_run_restores_nothing(seeded, sheets):
     seeded.commit()
 
     result = run_restore(seeded, sheets, replace=True, dry_run=True)
-    assert result.dry_run and result.rows["trip"] == 2
+    assert result.dry_run and result.rows["trip"] == 3
     assert {t.name for t in seeded.scalars(select(Trip))} == {"changed since"}
 
 
@@ -297,7 +319,7 @@ def test_a_missing_restore_tab_is_refused(seeded, fake, sheets):
     fake.tabs.remove(fake.tab("Trip Leg"))
     with pytest.raises(RestoreRefused, match="Trip Leg"):
         run_restore(seeded, sheets, replace=True)
-    assert counts(seeded)["trip_leg"] == 4
+    assert counts(seeded)["trip_leg"] == 8
 
 
 def test_a_bad_cell_is_refused_naming_tab_row_and_column(seeded, fake, sheets):
@@ -379,7 +401,7 @@ def test_one_empty_table_among_full_ones_backs_up_as_a_header_only_tab(seeded, f
     result = run_backup(seeded, sheets, now=NOW)
     assert result.rows["transport_route"] == 0
     assert fake.tab("Transport Route").values() == [list(TransportRoute.__table__.c.keys())]
-    assert len(fake.tab("Trip Leg").values()) == 5
+    assert len(fake.tab("Trip Leg").values()) == 9
 
 
 # --- the readable tabs ------------------------------------------------------------
@@ -452,7 +474,7 @@ def test_a_trip_tab_shows_taipei_times_and_the_linked_list(seeded, fake, sheets)
 
 def test_a_round_trip_tab_has_a_block_per_section(db_session, fake, sheets):
     db = db_session
-    trip = Trip(name="來回", usage=Usage.IN_USE, round_trip=True, outbound_title="去台中",
+    trip = Trip(name="來回", usage=Usage.IN_USE, shape="round_trip", outbound_title="去台中",
                 notes="整趟備註", outbound_notes="去程備註", return_title="回台北", return_notes="回程備註",
                 ticket_status="bought", done=True)
     db.add(trip)
@@ -473,6 +495,23 @@ def test_a_round_trip_tab_has_a_block_per_section(db_session, fake, sheets):
     assert [r[0] for r in rows[out + 3:back] if r] == ["台北"]
     assert rows[out + 3][5] == "南下"
     assert [r[0] for r in rows[back + 3:]] == ["台中"]
+
+
+def test_a_multi_day_tab_has_a_block_per_day(seeded, fake, sheets):
+    seeded.query(Trip).filter_by(name="多日").one().usage = Usage.IN_USE
+    seeded.commit()
+    run_backup(seeded, sheets, now=NOW)
+    rows = fake.tab("行程 · 多日").values()
+    first, second = rows.index(["Day 1 · 2026-12-20"]), rows.index(["Day 2 · 2026-12-21", "上野"])
+    assert rows[first + 1] == ["備註", "早起"]
+    assert rows[first + 2][-3:] == ["同行", "房型", "房號"]
+    museum, zoo, hotel = rows[first + 3:first + 6]
+    assert (museum[0], museum[4], museum[17]) == ("博物館", "景點", "小明")
+    assert zoo[0] == "備案：動物園"
+    assert (hotel[0], hotel[2], hotel[4]) == ("旅館", "2026-12-20 18:00", "住宿")
+    assert (str(hotel[9]), hotel[11], hotel[14]) == ("3000", "-", "0456")
+    assert hotel[18:] == ["雙人房", "0808"]
+    assert rows[second + 3][:2] == ["上野", "成田"]
 
 
 def test_the_transport_tab_marks_irregular_departures(seeded, fake, sheets):
@@ -511,7 +550,7 @@ def test_post_backup_answers_tabs_rows_and_time(api, seeded):
     response = api.post("/api/backup")
     assert response.status_code == 200
     body = response.json()
-    assert body["rows"]["trip_leg"] == 4
+    assert body["rows"]["trip_leg"] == 8
     assert body["tabs"] >= 12
     assert datetime.fromisoformat(body["backed_up_at"]).tzinfo is not None
 

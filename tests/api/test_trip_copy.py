@@ -94,7 +94,8 @@ def test_unlinked_from_names_exactly_the_legs_that_had_a_list(client):
     source = make_source(client)
     new = copy(client, source, start_date="2026-10-08").json()
     assert new["unlinked_from"] == [
-        {"from_place": "台北車站", "to_place": "彰化火車站", "packing_list_name": "台北去彰化"}
+        {"from_place": "台北車站", "to_place": "彰化火車站", "place": None,
+         "packing_list_name": "台北去彰化"}
     ]
 
 
@@ -179,7 +180,7 @@ def test_a_copy_of_a_done_trip_starts_not_done(client):
 def test_types_switches_and_sections_carry(client):
     source = client.post("/api/trips", json={"name": "來回"}).json()
     url = f"/api/trips/{source['id']}"
-    client.patch(url, json={"round_trip": True, "notes": "整趟", "outbound_title": "去",
+    client.patch(url, json={"shape": "round_trip", "notes": "整趟", "outbound_title": "去",
                             "outbound_notes": "靠窗", "return_title": "回",
                             "return_notes": "早點出門"})
     for leg in (
@@ -191,8 +192,8 @@ def test_types_switches_and_sections_carry(client):
         body = {"from_place": "a", "to_place": "b", **leg}
         assert client.post(f"{url}/legs", json=body).status_code == 201
     new = copy(client, source, start_date="2026-10-01").json()
-    assert (new["round_trip"], new["outbound_title"], new["return_title"], new["return_notes"]) == (
-        True, "去", "回", "早點出門")
+    assert (new["shape"], new["outbound_title"], new["return_title"], new["return_notes"]) == (
+        "round_trip", "去", "回", "早點出門")
     assert (new["notes"], new["outbound_notes"]) == ("整趟", "靠窗")
     car, train = new["legs"]
     assert (car["transport_type"], car["ride_type"], car["direction"], car["section"]) == (

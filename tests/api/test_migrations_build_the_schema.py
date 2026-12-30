@@ -256,3 +256,57 @@ def test_the_entry_types_revision_backfills_and_refuses_to_invent_a_time(scratch
         conn.execute(text("DELETE FROM trip_leg WHERE id = :id"), {"id": untimed})
     engine.dispose()
     migrate(scratch_database, "downgrade", previous("t5rip0000005"))
+
+
+def test_the_multi_day_revision_keeps_every_trip_and_drops_only_the_days(scratch_database):
+    """Load-bearing seed: a one-way and a round trip before the upgrade, then a
+    multi-day trip whose spot, sleep and backup the downgrade has to delete."""
+    migrate(scratch_database, "upgrade", previous("t7rip0000007"))
+    engine = create_engine(databases.server_url(scratch_database))
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO trip (name, usage, round_trip) VALUES "
+                "('one', 'unused', false), ('round', 'unused', true)"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO trip_leg (trip_id, from_place, to_place, section) "
+                "SELECT id, 'old', 'b', 'return' FROM trip WHERE name = 'round'"
+            )
+        )
+
+    migrate(scratch_database, "upgrade", "t7rip0000007")
+    with engine.begin() as conn:
+        shapes = dict(conn.execute(text("SELECT name, shape FROM trip")).all())
+        assert shapes == {"one": "one_way", "round": "round_trip"}
+        old = conn.execute(text("SELECT entry_type, transport_type, section FROM trip_leg")).one()
+        assert tuple(old) == ("transport", "other", "return")
+        conn.execute(
+            text(
+                "WITH t AS (INSERT INTO trip (name, usage, shape, start_date) "
+                "VALUES ('days', 'unused', 'multi_day', '2026-12-20') RETURNING id), "
+                "d AS (INSERT INTO trip_day (trip_id, position) SELECT id, 0 FROM t "
+                "RETURNING id, trip_id) "
+                "INSERT INTO trip_leg (trip_id, day_id, position, entry_type, from_place, "
+                "to_place, transport_type, place) "
+                "SELECT trip_id, id, 0, 'transport', 'train', 'b', 'hsr', NULL FROM d UNION ALL "
+                "SELECT trip_id, id, 1, 'spot', NULL, NULL, NULL, 'museum' FROM d UNION ALL "
+                "SELECT trip_id, id, 2, 'lodging', NULL, NULL, NULL, 'hotel' FROM d"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO trip_leg (trip_id, backup_of_id, entry_type, place) "
+                "SELECT trip_id, id, 'spot', 'zoo' FROM trip_leg WHERE place = 'museum'"
+            )
+        )
+
+    migrate(scratch_database, "downgrade", previous("t7rip0000007"))
+    with engine.connect() as conn:
+        rounds = dict(conn.execute(text("SELECT name, round_trip FROM trip")).all())
+        places = set(conn.execute(text("SELECT from_place FROM trip_leg")).scalars())
+    engine.dispose()
+    assert rounds == {"one": False, "round": True, "days": False}
+    assert places == {"old", "train"}
