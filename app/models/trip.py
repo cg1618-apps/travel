@@ -1,22 +1,56 @@
-"""A trip and its entries (legs)."""
+"""A trip, its days when it is 多日, and its entries (legs)."""
 
-from datetime import datetime
+from datetime import date, datetime, timedelta
 
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     ForeignKey,
     Integer,
     String,
     Text,
     UniqueConstraint,
+    select,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.constants import Leg, RideType, TicketStatus, TransportType, Visibility
+from app.constants import (
+    EntryType,
+    Leg,
+    RideType,
+    TicketStatus,
+    TransportType,
+    TripShape,
+    Visibility,
+)
 from app.database import Base
 from app.models.base import KindMixin, TimestampMixin, in_clause, kind_constraints
+
+
+def _default_transport_type(context) -> str | None:
+    """`other` for transport, nothing for a spot or a sleep, which has none."""
+    entry_type = context.get_current_parameters().get("entry_type")
+    return TransportType.OTHER if entry_type in (None, EntryType.TRANSPORT) else None
+
+
+def _leg_order():
+    """The order entries read in: by day and place in the day on a multi-day
+    trip; otherwise by departure, undated last, then creation. The day columns
+    are all null on a trip without days, so one order serves both."""
+    day_position = (
+        select(TripDay.position)
+        .where(TripDay.id == TripLeg.day_id)
+        .correlate(TripLeg)
+        .scalar_subquery()
+    )
+    return (
+        day_position.asc().nulls_last(),
+        TripLeg.position.asc().nulls_last(),
+        TripLeg.departs_at.asc().nulls_last(),
+        TripLeg.id,
+    )
 
 
 class Trip(Base, TimestampMixin, KindMixin):
@@ -24,13 +58,18 @@ class Trip(Base, TimestampMixin, KindMixin):
     __table_args__ = (
         CheckConstraint(in_clause("visibility", Visibility), name="ck_trip_visibility"),
         CheckConstraint(in_clause("ticket_status", TicketStatus), name="ck_trip_ticket_status"),
+        CheckConstraint(in_clause("shape", TripShape), name="ck_trip_shape"),
+        CheckConstraint(
+            "(shape = 'multi_day') = (start_date IS NOT NULL)",
+            name="ck_trip_start_date_iff_multi_day",
+        ),
         *kind_constraints("trip"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String, nullable=False)
     #: The trip's overall 備註, one-way or round trip, so nothing moves when
-    #: `round_trip` is toggled. Each section's own remark is its own column.
+    #: `shape` changes. Each section's own remark is its own column.
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     # `archive_note` is 保存備註, the remark written afterwards, kept apart
@@ -61,16 +100,28 @@ class Trip(Base, TimestampMixin, KindMixin):
         server_default=TicketStatus.NOT_BOUGHT,
     )
 
-    #: 單程 or 來回. A round trip shows its entries in two sections, 去程 and
-    #: 回程, each with a title and a remark, under the trip's overall `notes`.
-    round_trip: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, default=False, server_default="false"
+    #: 單程, 來回 or 多日. A round trip shows its entries in two sections, 去程
+    #: and 回程, each with a title and a remark, under the trip's overall `notes`;
+    #: a multi-day trip shows them in `days`.
+    shape: Mapped[str] = mapped_column(
+        String, nullable=False, default=TripShape.ONE_WAY, server_default=TripShape.ONE_WAY
     )
-    #: The 去程 pair is kept, but not shown, when the trip goes back to one-way.
+    #: Day 1's date, a Taipei calendar day. Set exactly on a multi-day trip.
+    start_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    #: The 去程 pair is kept, but not shown, when the trip is one-way.
     outbound_title: Mapped[str | None] = mapped_column(String, nullable=True)
     outbound_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     return_title: Mapped[str | None] = mapped_column(String, nullable=True)
     return_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    #: Empty unless the trip is multi-day.
+    days = relationship(
+        "TripDay",
+        back_populates="trip",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="TripDay.position",
+    )
 
     #: The trip's entries, without their backups: readiness, dates, the
     #: dashboard and the sheet all read this, and a 備案 counts for none of them.
@@ -81,9 +132,8 @@ class Trip(Base, TimestampMixin, KindMixin):
         back_populates="trip",
         cascade="all, delete-orphan",
         passive_deletes=True,
-        # Undated entries last, then creation order. A lambda because TripLeg
-        # is declared below.
-        order_by=lambda: (TripLeg.departs_at.asc().nulls_last(), TripLeg.id),
+        # Deferred, because TripLeg is declared below.
+        order_by=lambda: _leg_order(),
     )
 
     @property
@@ -94,9 +144,34 @@ class Trip(Base, TimestampMixin, KindMixin):
         return is_ready(self)
 
 
+class TripDay(Base, TimestampMixin):
+    """One day of a multi-day trip. Its date is not stored: it is the trip's
+    `start_date` plus `position`, so the days of a trip are always consecutive."""
+
+    __tablename__ = "trip_day"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    trip_id: Mapped[int] = mapped_column(
+        ForeignKey("trip.id", ondelete="CASCADE", name="fk_trip_day_trip"),
+        nullable=False,
+        index=True,
+    )
+    #: 0-based and contiguous: the date depends on it.
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+    title: Mapped[str | None] = mapped_column(String, nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    trip = relationship("Trip", back_populates="days")
+
+    @property
+    def date(self) -> date:
+        return self.trip.start_date + timedelta(days=self.position)
+
+
 class TripLeg(Base, TimestampMixin):
-    """One entry of a trip (一段) — the sheet's This time row. The table and
-    the API paths keep the older name, leg."""
+    """One entry of a trip: transport (一段, the sheet's This time row), or on a
+    multi-day trip also a spot or a sleep. The table and the API paths keep the
+    older name, leg."""
 
     __tablename__ = "trip_leg"
     __table_args__ = (
@@ -120,6 +195,31 @@ class TripLeg(Base, TimestampMixin):
             "backup_of_id IS NULL OR (section IS NULL AND packing_list_id IS NULL)",
             name="ck_trip_leg_backup_has_no_section_or_list",
         ),
+        CheckConstraint(in_clause("entry_type", EntryType), name="ck_trip_leg_entry_type"),
+        CheckConstraint(
+            "(entry_type = 'transport' AND from_place IS NOT NULL AND to_place IS NOT NULL "
+            "AND transport_type IS NOT NULL AND place IS NULL AND companions IS NULL) OR "
+            "(entry_type <> 'transport' AND from_place IS NULL AND to_place IS NULL "
+            "AND transport_type IS NULL AND place IS NOT NULL)",
+            name="ck_trip_leg_places_fit_entry_type",
+        ),
+        CheckConstraint(
+            "entry_type = 'lodging' OR (room_type IS NULL AND room_number IS NULL)",
+            name="ck_trip_leg_room_only_on_lodging",
+        ),
+        CheckConstraint(
+            "entry_type <> 'spot' OR (price IS NULL AND booking_code IS NULL)",
+            name="ck_trip_leg_spot_has_no_booking",
+        ),
+        CheckConstraint(
+            "(day_id IS NULL) = (position IS NULL)", name="ck_trip_leg_position_iff_day"
+        ),
+        CheckConstraint(
+            "day_id IS NULL OR section IS NULL", name="ck_trip_leg_day_has_no_section"
+        ),
+        CheckConstraint(
+            "backup_of_id IS NULL OR day_id IS NULL", name="ck_trip_leg_backup_has_no_day"
+        ),
         # One leg per list: a list is packed for one journey.
         UniqueConstraint("packing_list_id", name="uq_trip_leg_packing_list_id"),
     )
@@ -138,21 +238,43 @@ class TripLeg(Base, TimestampMixin):
         nullable=True,
         index=True,
     )
-    from_place: Mapped[str] = mapped_column(String, nullable=False)
-    to_place: Mapped[str] = mapped_column(String, nullable=False)
+    #: 交通, 景點 or 住宿. Fixed once created.
+    entry_type: Mapped[str] = mapped_column(
+        String, nullable=False, default=EntryType.TRANSPORT, server_default=EntryType.TRANSPORT
+    )
+    #: The day it is on, on a multi-day trip; null on any other trip and on a
+    #: backup, which sits under its entry.
+    day_id: Mapped[int | None] = mapped_column(
+        ForeignKey("trip_day.id", ondelete="CASCADE", name="fk_trip_leg_day"),
+        nullable=True,
+        index=True,
+    )
+    #: Its place in the day. Set exactly when `day_id` is.
+    position: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    #: Transport goes between two places; a spot or a sleep is at one.
+    from_place: Mapped[str | None] = mapped_column(String, nullable=True)
+    to_place: Mapped[str | None] = mapped_column(String, nullable=True)
+    place: Mapped[str | None] = mapped_column(String, nullable=True)
+    #: 同行, free text. Spots and sleeps only.
+    companions: Mapped[str | None] = mapped_column(String, nullable=True)
+    #: 房型 and 房號. Sleeps only.
+    room_type: Mapped[str | None] = mapped_column(String, nullable=True)
+    room_number: Mapped[str | None] = mapped_column(String, nullable=True)
+    #: The start and end, whatever the entry is: departure and arrival,
+    #: a visit's hours, check-in and check-out.
     departs_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     arrives_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     #: 高鐵, 火車, ... What the entry shows is `LEG_TYPES[transport_type]` in
     #: `app.services.domain.leg_types`.
-    transport_type: Mapped[str] = mapped_column(
-        String, nullable=False, default=TransportType.OTHER, server_default=TransportType.OTHER
+    transport_type: Mapped[str | None] = mapped_column(
+        String, nullable=True, default=_default_transport_type
     )
     #: 方向, free text.
     direction: Mapped[str | None] = mapped_column(String, nullable=True)
     #: 乘車類型 (car) or 類型 (bike). The CHECK is over the union; which value
     #: belongs to which type is the router's to refuse.
     ride_type: Mapped[str | None] = mapped_column(String, nullable=True)
-    #: 去程 or 回程 on a round trip; null on a one-way trip.
+    #: 去程 or 回程 on a round trip; null on any other.
     section: Mapped[str | None] = mapped_column(String, nullable=True)
     service: Mapped[str | None] = mapped_column(String, nullable=True)
     # Text: an identifier, not a quantity.
@@ -189,13 +311,14 @@ class TripLeg(Base, TimestampMixin):
     )
 
     trip = relationship("Trip", back_populates="legs")
+    day = relationship("TripDay")
     packing_list = relationship("PackingList", back_populates="trip_leg")
     backups = relationship(
         "TripLeg",
         cascade="all",
         passive_deletes=True,
-        # The same order as `Trip.legs`. A lambda because TripLeg is still
-        # being declared.
+        # By departure, undated last. A lambda because TripLeg is still being
+        # declared.
         order_by=lambda: (TripLeg.departs_at.asc().nulls_last(), TripLeg.id),
     )
 

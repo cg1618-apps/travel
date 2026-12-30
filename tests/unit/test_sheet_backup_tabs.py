@@ -30,6 +30,7 @@ def test_the_order_check_can_fail():
     leg = next(tab for tab in RESTORE_TABS if tab.table.name == "trip_leg")
     assert {fk.column.table.name for fk in leg.table.foreign_keys} == {
         "trip",
+        "trip_day",
         "packing_list",
         "trip_leg",
     }

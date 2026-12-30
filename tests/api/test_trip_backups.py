@@ -139,14 +139,14 @@ def test_editing_a_backup_does_not_clear_done(client, ready_trip):
 
 
 def test_a_backup_does_not_block_going_one_way(client, trip):
-    client.patch(f"/api/trips/{trip['id']}", json={"round_trip": True})
+    client.patch(f"/api/trips/{trip['id']}", json={"shape": "round_trip"})
     entry = add_entry(client, trip)
     add_backup(client, entry)
-    assert client.patch(f"/api/trips/{trip['id']}", json={"round_trip": False}).status_code == 200
+    assert client.patch(f"/api/trips/{trip['id']}", json={"shape": "one_way"}).status_code == 200
 
 
 def test_a_backup_stays_out_of_the_sections_and_follows_its_entry(client, trip):
-    client.patch(f"/api/trips/{trip['id']}", json={"round_trip": True})
+    client.patch(f"/api/trips/{trip['id']}", json={"shape": "round_trip"})
     entry = add_entry(client, trip, section="return")
     backup = add_backup(client, entry, section="return").json()
     assert backup["section"] is None

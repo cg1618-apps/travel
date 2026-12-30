@@ -16,7 +16,7 @@ from app.models.transport import (
     TransportOption,
     TransportRoute,
 )
-from app.models.trip import Trip, TripLeg
+from app.models.trip import Trip, TripDay, TripLeg
 
 __all__ = [
     "LabelOption",
@@ -30,5 +30,6 @@ __all__ = [
     "TransportOption",
     "TransportRoute",
     "Trip",
+    "TripDay",
     "TripLeg",
 ]

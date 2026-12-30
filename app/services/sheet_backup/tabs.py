@@ -13,7 +13,9 @@ every row it points at, so each foreign key finds its target.
     Transport Option -> Transport Departure   (transport_departure.option_id)
     Transport Route  -> Transport Note        (transport_note.route_id)
     Transport Note   -> Transport Note Link   (transport_note_link.note_id)
+    Trip             -> Trip Day              (trip_day.trip_id)
     Trip             -> Trip Leg              (trip_leg.trip_id)
+    Trip Day         -> Trip Leg              (trip_leg.day_id)
     Packing List     -> Trip Leg              (trip_leg.packing_list_id)
     Note             -> Note Link             (note_link.note_id)
 
@@ -43,6 +45,7 @@ from app.models import (
     TransportOption,
     TransportRoute,
     Trip,
+    TripDay,
     TripLeg,
 )
 
@@ -70,6 +73,7 @@ RESTORE_TABS: tuple[RestoreTab, ...] = (
     RestoreTab("Transport Note", TransportNote),
     RestoreTab("Transport Note Link", TransportNoteLink),
     RestoreTab("Trip", Trip),
+    RestoreTab("Trip Day", TripDay),
     RestoreTab("Trip Leg", TripLeg),
     RestoreTab("Note", Note),
     RestoreTab("Note Link", NoteLink),

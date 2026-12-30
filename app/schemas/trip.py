@@ -5,9 +5,20 @@ from typing import Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
-from app.constants import Kind, Leg, RideType, TicketStatus, TransportType, Usage
+from app.constants import (
+    EntryType,
+    Kind,
+    Leg,
+    RideType,
+    TicketStatus,
+    TransportType,
+    TripShape,
+    Usage,
+)
 from app.schemas.base import NonNullableUpdate
+from app.services.domain.entry_types import field_refusals, fixed_flags, missing_fields
 from app.services.domain.leg_types import FLAGS, default_flags, flag_refusals, ride_type_refusal
+from app.services.domain.trip_days import MAX_DAYS
 
 ARRIVAL_BEFORE_DEPARTURE = "arrives_at must not be before departs_at"
 
@@ -26,14 +37,24 @@ def arrival_refusal(departs: datetime | None, arrives: datetime | None) -> str |
 class TripLegFields(BaseModel):
     """What a leg holds besides its switches, shared by create and response."""
 
-    from_place: str = Field(min_length=1)
-    to_place: str = Field(min_length=1)
+    #: 交通, 景點 or 住宿; `entry_types` says which fields each has.
+    entry_type: EntryType = EntryType.TRANSPORT
+    from_place: str | None = Field(default=None, min_length=1)
+    to_place: str | None = Field(default=None, min_length=1)
+    place: str | None = Field(default=None, min_length=1)
+    companions: str | None = None
+    room_type: str | None = None
+    room_number: str | None = None
+    #: Set on every entry of a multi-day trip, and on no other.
+    day_id: int | None = None
     departs_at: AwareDatetime | None = None
     arrives_at: AwareDatetime | None = None
-    transport_type: TransportType = TransportType.OTHER
+    #: `other` when left out of a transport entry; null on a spot or a sleep.
+    transport_type: TransportType | None = None
     direction: str | None = None
     ride_type: RideType | None = None
-    #: 去程 / 回程. The router stores null on a one-way trip, and 去程 for a
+    #: 去程 / 回程. The router stores null on any
+    #: trip but a round one, and 去程 for a
     #: round-trip leg sent without one.
     section: Leg | None = None
     service: str | None = None
@@ -50,7 +71,7 @@ class TripLegFields(BaseModel):
 
 
 class TripLegCreate(TripLegFields):
-    """A new leg. A `has_*` left out takes the type's default
+    """A new leg, whose fields must fit its `entry_type`. A `has_*` left out takes the type's default
     (`leg_types.default_flags`); one the type cannot have is a 422, as is a
     `ride_type` that is not the type's."""
 
@@ -58,13 +79,26 @@ class TripLegCreate(TripLegFields):
     has_paid: bool | None = None
     has_collected: bool | None = None
     has_booking_code: bool | None = None
+    #: The entry of the same day to go after; the end of the day when left out.
+    after_id: int | None = None
 
     @model_validator(mode="after")
     def _times_and_type(self):
-        self.arrives_at = fill_arrival(self.departs_at, self.arrives_at)
+        transport = self.entry_type == EntryType.TRANSPORT
+        if transport:
+            self.arrives_at = fill_arrival(self.departs_at, self.arrives_at)
+            self.transport_type = self.transport_type or TransportType.OTHER
+        values = self.model_dump()
+        refusals = missing_fields(self.entry_type, values) + field_refusals(self.entry_type, values)
+        if refusals:
+            raise ValueError(" ".join(refusals))
         refusal = arrival_refusal(self.departs_at, self.arrives_at)
         if refusal:
             raise ValueError(refusal)
+        if not transport:
+            for flag, value in fixed_flags(self.entry_type).items():
+                setattr(self, flag, value)
+            return self
         sent = {flag: getattr(self, flag) for flag in FLAGS if getattr(self, flag) is not None}
         refusals = flag_refusals(self.transport_type, sent)
         ride = ride_type_refusal(self.transport_type, self.ride_type)
@@ -84,8 +118,11 @@ class TripLegUpdate(NonNullableUpdate):
     be judged."""
 
     non_nullable = (
+        "entry_type",
+        "day_id",
         "from_place",
         "to_place",
+        "place",
         "transport_type",
         "booked",
         "paid",
@@ -93,8 +130,16 @@ class TripLegUpdate(NonNullableUpdate):
         *FLAGS,
     )
 
+    #: Refused unless it is what the entry already is.
+    entry_type: EntryType | None = None
+    #: Moves the entry to another day of its trip, its times with it.
+    day_id: int | None = None
     from_place: str | None = Field(default=None, min_length=1)
     to_place: str | None = Field(default=None, min_length=1)
+    place: str | None = Field(default=None, min_length=1)
+    companions: str | None = None
+    room_type: str | None = None
+    room_number: str | None = None
     departs_at: AwareDatetime | None = None
     arrives_at: AwareDatetime | None = None
     transport_type: TransportType | None = None
@@ -126,6 +171,8 @@ class TripBackupResponse(TripLegFields):
     trip_id: int
     #: The entry this one is a 備案 of; null on an ordinary entry.
     backup_of_id: int | None = None
+    #: The entry's place in its day; null off a multi-day trip.
+    position: int | None = None
     has_booked: bool
     has_paid: bool
     has_collected: bool
@@ -138,6 +185,28 @@ class TripLegResponse(TripBackupResponse):
     backups: list[TripBackupResponse] = []
 
 
+class TripDayFields(BaseModel):
+    title: str | None = None
+    notes: str | None = None
+
+
+class TripDayCreate(TripDayFields):
+    #: The day to go after; the end of the trip when left out.
+    after_id: int | None = None
+
+
+class TripDayUpdate(TripDayFields):
+    pass
+
+
+class TripDayResponse(TripDayFields):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    position: int
+    #: The trip's `start_date` plus `position`.
+    date: date
+
+
 class TripBase(BaseModel):
     name: str = Field(min_length=1)
     notes: str | None = None
@@ -145,7 +214,7 @@ class TripBase(BaseModel):
 
 class TripUpdate(NonNullableUpdate):
     # `evict_confirmed` is a plain bool, so pydantic already refuses null for it.
-    non_nullable = ("name", "kind", "usage", "done", "ticket_status", "round_trip")
+    non_nullable = ("name", "kind", "usage", "done", "ticket_status", "shape", "start_date")
 
     name: str | None = Field(default=None, min_length=1)
     #: The trip's overall 備註, one-way or round trip.
@@ -155,8 +224,10 @@ class TripUpdate(NonNullableUpdate):
     #: `kind` and `usage`: setting it moves no shelf.
     done: bool | None = None
     ticket_status: TicketStatus | None = None
-    #: 單程 (false) or 來回 (true). One-way is refused while anything is in 回程.
-    round_trip: bool | None = None
+    #: 單程, 來回 or 多日. Refused while the change would lose or hide something.
+    shape: TripShape | None = None
+    #: Day 1 of a multi-day trip. Moving it moves every entry's times.
+    start_date: date | None = None
     outbound_title: str | None = None
     outbound_notes: str | None = None
     return_title: str | None = None
@@ -179,23 +250,31 @@ class TripResponse(TripBase):
     #: Whether `done` may be set: tickets settled and every shown label ticked.
     ready: bool = False
     ticket_status: TicketStatus = TicketStatus.NOT_BOUGHT
-    round_trip: bool = False
+    shape: TripShape = TripShape.ONE_WAY
+    start_date: date | None = None
     outbound_title: str | None = None
     outbound_notes: str | None = None
     return_title: str | None = None
     return_notes: str | None = None
     created_at: datetime
+    #: Empty unless the trip is multi-day.
+    days: list[TripDayResponse] = []
+    #: In reading order: by day and position, or by departure without days.
     legs: list[TripLegResponse] = []
 
 
 class TripCreate(TripBase):
     """`kind` is 一般 or 範本 - nothing is created saved. `copy_from_id` copies
     another trip, of any kind; `start_date` is the Taipei day its first leg
-    moves to, required when that trip has legs."""
+    moves to, required when that trip has dated legs or days. A new 多日 trip
+    needs `start_date` too, and starts with `day_count` empty days. `shape` and
+    `day_count` are the source's own on a copy."""
 
     kind: Literal["free", "template"] = "free"
     copy_from_id: int | None = None
     start_date: date | None = None
+    shape: TripShape = TripShape.ONE_WAY
+    day_count: int = Field(default=1, ge=1, le=MAX_DAYS)
 
 
 class TripIndex(BaseModel):
@@ -216,11 +295,19 @@ class TripIds(BaseModel):
     ids: list[int]
 
 
+class WholeOrder(BaseModel):
+    """Every day of a trip, or every entry of a day, once, in order."""
+
+    ids: list[int]
+
+
 class UnlinkedLeg(BaseModel):
     """A source leg whose packing list the copy did not carry."""
 
-    from_place: str
-    to_place: str
+    from_place: str | None
+    to_place: str | None
+    #: Instead of the two above, on a spot or a sleep.
+    place: str | None
     packing_list_name: str
 
 

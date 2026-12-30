@@ -79,6 +79,7 @@ it **drops what it created and everything in it**. In chain order:
 | `t5rip0000005` | Each entry's `transport_type`, `direction`, `ride_type`, `section` and four `has_*` switches, and each trip's `ticket_status`, `round_trip`, `outbound_title`, `return_title` and `return_notes` — every type, 方向, ticket status and 回程 title and remark is lost. **It refuses to run** while any entry lacks a time or arrives exactly when it departs, because the older columns cannot hold either; give those entries times, or delete them, first. |
 | `t3ransport03` | Each route's `group_name` — every route group is lost; the routes keep their order. |
 | `n1otes000001` | `note` and `note_link` — every 筆記 and every link on one. |
+| `t7rip0000007` | Every spot and sleep with its backups, and every day with its title, remark and order. A multi-day trip becomes one-way with only its transport, which keeps its times. One-way and round trips are unchanged. |
 
 So for a release that carried any of them:
 

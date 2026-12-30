@@ -15,7 +15,7 @@ needed.
 or hide something the owner wrote without asking.
 
 **An entry's `section` is forced to match the trip**, so a section never
-disagrees with the trip it is on. **A copy carries `round_trip` and the
+disagrees with the trip it is on. **A copy carries `shape` and the
 sections' titles and remarks**, because it carries each entry's `section`, and
 sections on a one-way trip would be meaningless: the shape of the trip is
 definition.

@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.constants import TAIPEI, Kind, Usage
 from app.models import PackingList, Trip, TripLeg
-from app.services.domain.trip import earliest_departure
+from app.services.domain.trip import trip_start
 
 Row = TypeVar("Row")
 
@@ -28,12 +28,13 @@ CURRENT = (Usage.IN_USE, Usage.UPCOMING)
 def start_of(row: PackingList | Trip) -> datetime | None:
     """When a dashboard row starts, or None when it has no start.
 
-    A trip: its earliest entry departure. A list: its effective departure
+    A trip: Day 1 at Taipei 00:00 when it is multi-day, else its earliest entry
+    departure. A list: its effective departure
     date (the linked leg's Taipei day, else its own), at Taipei 00:00, so a
     list and a trip on the same day compare by the trip's clock time.
     """
     if isinstance(row, Trip):
-        return earliest_departure(row)
+        return trip_start(row)
     day = row.effective_departure_at
     return None if day is None else datetime.combine(day, time(), tzinfo=TAIPEI)
 

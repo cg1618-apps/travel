@@ -14,6 +14,7 @@ in `api.md`; the rules it renders are in `business-rules.md`.
 | `src/hooks/` | `useApiQuery.js` — TanStack Query over `fetchJson`, plus `useApiMutation` and `send`. `useLongPress.js` — a long-press that never also fires the click. `useTheme.js` — light or dark, and the toggle. |
 | `src/pages/` | One file per screen, PascalCase, default export. |
 | `src/components/` | `Grid` and `GridRow` (the sheet, and one row of it), `NewRows`, `FilterMenu`, `GroupOrderDialog`, `Sortable`, `Combobox`, `Checklist`, `Cell`, `PriceCell`, `RowMenu`, `ConfirmDialog`, `EvictDialog`, `KindControls`, `IndexTabs`, `TripCalendar`, `States`, `Segmented`, `NoteEditor`. |
+| `src/components/trip/` | The trip page's parts: `LegCard` (交通), `PlaceCard` (景點, 住宿), `DaySection`, `Times`, and what they share in `parts.jsx` and `shared.js`. |
 | `src/lib/` | Pure modules with no React in them. Tests sit beside them. |
 
 Routes are declared in `src/App.jsx`: `/` the dashboard, `/lists` and
@@ -108,8 +109,8 @@ reads the indexes the other screens already own — `['packing-lists']` and
   opening on the current Taipei month with today circled. ‹ and › change the
   month; 今天 comes back to this one and shows only when away from it. Every
   Taipei day from a trip's first time to its last is shaded — an entry with
-  only one time counts it as both its ends, and a trip with no times is not
-  marked — and links to the trip, with its name under the date on a wide screen and a dot
+  only one time counts it as both its ends, a 多日 trip covers all its days, and
+  any other trip with no times is not marked — and links to the trip, with its name under the date on a wide screen and a dot
   on a narrow one; a day two trips share names both and links to the first.
   Every trip but templates is marked, whatever its kind or 狀態 — a 範本's
   dates are only where a copy starts. The day arithmetic (`monthGrid`,
@@ -119,7 +120,7 @@ reads the indexes the other screens already own — `['packing-lists']` and
 - **The order** of both sections is `onDashboard` in `lib/kinds.js`: 一般 rows
   that are 使用中 or 未來使用, **soonest start first**, a row with no start
   after every row with one, and rows that tie in the order the index gave them.
-  A trip starts at its earliest entry departure; a list at its 出發 date (the
+  A trip starts at its earliest entry departure, a 多日 one on its first day; a list at its 出發 date (the
   API's effective `departure_at`) at Taipei 00:00 (`rowStart`). `on_dashboard`
   in `app/services/domain/dashboard.py` is the same rule for the sheet backup,
   and `kinds.test.js` (`DASHBOARD_CASES`) and
@@ -558,7 +559,8 @@ refreshes the packing-list queries, because a linked list's date comes from
 its leg.
 
 - **+ 新增行程** opens a name field, a 一般 / 範本 select and, when templates
-  exist, a 從範本 select of every template, which fills the name. Choosing a
+  exist, a 從範本 select of every template, which fills the name. Without a
+  template it also asks for 單程 / 來回 / 多日 (`frontend-multi-day.md`). Choosing a
   template with a timed entry adds a required 出發日期, the Taipei day its
   earliest departure moves to (`needsStartDate`). 建立 is disabled until it is ready and while a create is in flight,
   and a failure says 無法建立行程，請再試一次。 Creating opens `/trips/{id}`;
@@ -601,7 +603,7 @@ number — reads 找不到這個行程。
   自動保存 badge beside it. Under it `KindControls` — the 狀態 select on a
   一般 or 自動保存 trip, the 保存 checkbox and 當作範本, none of them on a 範本
   — then, except on a 範本, **已準備完成** and the ticket status, and on every
-  trip the **單程 / 來回** toggle. A 範本 has **+ 從這份範本建立行程** there
+  trip the **單程 / 來回 / 多日** toggle. A 範本 has **+ 從這份範本建立行程** there
   (`components/CreateFromTemplate.jsx`): a name, already filled from the
   template, and a 出發日期, required when some entry has a departure to move
   (`needsStartDate`), and 建立 makes a 一般 trip from it and opens it, with the
@@ -611,7 +613,7 @@ number — reads 找不到這個行程。
   and 刪除行程, which asks first and returns to `/trips`; a 範本's ⋯ offers
   only 刪除行程. **當作範本** creates a template of the same name with the
   entries on the same dates — the page sends the Taipei day of the earliest
-  departure as `start_date`, or none when no entry has one (`firstDeparture`)
+  departure as `start_date`, or none when no entry has one (`copyStart`)
   — and opens it. On a saved or auto-saved trip, or whenever it has a remark,
   a **保存備註** cell sits under 備註. A change of 狀態 or kind keeps the page
   where it is. 過去使用 into a full 自動保存 opens `EvictDialog` once the
@@ -626,7 +628,8 @@ number — reads 找不到這個行程。
   the trip not ready clears `done` on the server, and the refetch shows it.
 - **The ticket status** is a three-way `Segmented` control: 未買票 / 無需買票 /
   已買票 (`ticket_status`).
-- **單程 / 來回** (`round_trip`). A one-way trip is one list of entries under
+- **單程 / 來回 / 多日** (`shape`). A 多日 trip shows days instead of what follows
+  here: `frontend-multi-day.md`. A one-way trip is one list of entries under
   its 備註. A round trip keeps that overall 備註 (`notes`) in the header and
   shows two sections, **去程** and **回程**, each with a title cell
   (`outbound_title`, `return_title`), a remark (`outbound_notes`,

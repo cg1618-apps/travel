@@ -3,7 +3,7 @@
  * the same as every other date here, so a day is a string and compares as one.
  */
 
-import { taipeiInputValue } from './trips'
+import { taipeiInputValue, tripSpan } from './trips'
 
 const pad = (n) => String(n).padStart(2, '0')
 
@@ -57,19 +57,15 @@ function daysBetween(from, to) {
 
 /**
  * Day to the trips on it: each trip covers every Taipei day from its first
- * time to its last, a leg with one time counting it as both its ends. A trip
- * with no times has no days.
+ * time to its last, a leg with one time counting it as both its ends. A
+ * 多日 trip covers all its days; any other with no times has none.
  */
 export function tripDays(trips) {
   const byDay = new Map()
   for (const trip of trips) {
-    const day = (iso) => taipeiInputValue(iso).slice(0, 10)
-    const starts = trip.legs.map((leg) => leg.departs_at ?? leg.arrives_at).filter(Boolean).map(day)
-    const ends = trip.legs.map((leg) => leg.arrives_at ?? leg.departs_at).filter(Boolean).map(day)
-    if (starts.length === 0) continue
-    const from = starts.reduce((a, b) => (b < a ? b : a))
-    const to = ends.reduce((a, b) => (b > a ? b : a))
-    for (const key of daysBetween(from, to)) {
+    const span = tripSpan(trip)
+    if (span === null) continue
+    for (const key of daysBetween(span.from, span.to)) {
       byDay.set(key, [...(byDay.get(key) ?? []), trip])
     }
   }
