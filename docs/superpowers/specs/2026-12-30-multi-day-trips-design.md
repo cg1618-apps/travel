@@ -61,7 +61,9 @@ contiguous), `title`, `notes`, timestamps. A day's date is not stored: it is
   `companions` null on transport.
 - `departs_at` / `arrives_at` are the start and end of a spot or sleep. No new
   time columns, so the existing CHECK and every reader of times still apply.
-- The four `has_*` switches are false on a spot or sleep.
+- A sleep reuses `price` and `booking_code`. A CHECK keeps both null on a spot.
+- The four `has_*` switches are false on a spot or sleep, except
+  `has_booking_code`, which is always true on a sleep.
 - The backup CHECK also requires `day_id` null: a backup sits under its entry.
 - An entry in a day has a null `section`.
 
@@ -74,7 +76,8 @@ order are lost, so a dump is taken before running it on a database worth keeping
 ### Entry kinds
 
 - **景點**: time, 地點 (required), 同行, 備註.
-- **住宿**: time, 地點 (required), 房型, 房號, 同行, 備註.
+- **住宿**: time, 地點 (required), 房型, 房號, 同行, 價錢, 訂房代碼, 備註. The price and
+  code are optional; the code is tap-to-copy, as 訂票代碼 is.
 - **交通**: as today, with the `LEG_TYPES` rules.
 - All three can have 備案 and link a packing list. A backup has its entry's
   `entry_type`; any other is a 422. 設為主要 works as today, and `day_id` and
@@ -124,8 +127,8 @@ order are lost, so a dump is taken before running it on a database worth keeping
 
 ### Copying
 
-Days, titles, remarks, order, `entry_type`, `place`, `companions` and
-`room_type` carry. **`room_number` resets**, as `seat` does. A copy of a 多日
+Days, titles, remarks, order, `entry_type`, `place`, `companions`, `room_type`
+and `price` carry. **`room_number` and `booking_code` reset**, as `seat` does. A copy of a 多日
 trip always needs `start_date`, and everything moves by the difference from the
 source's. `unlinked_from` also names spots and sleeps.
 
@@ -198,5 +201,5 @@ Each rule above gets a failing test first. In particular:
 
 ## Not included
 
-Price, booking code or ticks on spots and sleeps; maps or addresses; dragging
+Ticks on spots and sleeps; price or booking code on spots; maps or addresses; dragging
 between days; filtering by 同行; sharing.
