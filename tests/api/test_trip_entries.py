@@ -337,7 +337,7 @@ def test_an_unknown_ticket_status_is_a_422(client, trip):
 
 
 def test_a_new_trip_is_one_way_with_no_tickets(trip):
-    assert (trip["round_trip"], trip["ticket_status"]) == (False, "not_bought")
+    assert (trip["shape"], trip["ticket_status"]) == ("one_way", "not_bought")
     assert (trip["outbound_title"], trip["return_title"], trip["return_notes"]) == (None,) * 3
 
 
@@ -347,20 +347,20 @@ def test_a_one_way_entry_has_no_section(client, trip):
 
 def test_going_round_trip_puts_every_entry_in_the_outbound(client, trip):
     legs = [add(client, trip).json(), add(client, trip).json()]
-    assert patch_trip(client, trip, round_trip=True).json()["round_trip"] is True
+    assert patch_trip(client, trip, shape="round_trip").json()["shape"] == "round_trip"
     sections = [leg["section"] for leg in client.get(f"/api/trips/{trip['id']}").json()["legs"]]
     assert sections == ["outbound", "outbound"]
     assert len(legs) == 2
 
 
 def test_a_round_trip_entry_defaults_to_the_outbound(client, trip):
-    patch_trip(client, trip, round_trip=True)
+    patch_trip(client, trip, shape="round_trip")
     assert add(client, trip).json()["section"] == "outbound"
     assert add(client, trip, section="return").json()["section"] == "return"
 
 
 def test_an_entry_moves_between_sections(client, trip):
-    patch_trip(client, trip, round_trip=True)
+    patch_trip(client, trip, shape="round_trip")
     leg = add(client, trip).json()
     assert patch_leg(client, leg, section="return").json()["section"] == "return"
     assert patch_leg(client, leg, section="outbound").json()["section"] == "outbound"
@@ -368,41 +368,41 @@ def test_an_entry_moves_between_sections(client, trip):
 
 @pytest.fixture
 def round_trip(client, trip):
-    patch_trip(client, trip, round_trip=True, outbound_title="去台中", outbound_notes="靠窗", notes="帶傘")
+    patch_trip(client, trip, shape="round_trip", outbound_title="去台中", outbound_notes="靠窗", notes="帶傘")
     return trip
 
 
 def test_one_way_is_refused_while_an_entry_is_in_the_return(client, round_trip):
     leg = add(client, round_trip, section="return").json()
-    refused = patch_trip(client, round_trip, round_trip=False)
+    refused = patch_trip(client, round_trip, shape="one_way")
     assert refused.status_code == 422
     assert "1 entry is in the return" in refused.json()["detail"]
-    assert client.get(f"/api/trips/{round_trip['id']}").json()["round_trip"] is True
+    assert client.get(f"/api/trips/{round_trip['id']}").json()["shape"] == "round_trip"
     # Mirror: moved out of 回程, the switch goes through.
     patch_leg(client, leg, section="outbound")
-    assert patch_trip(client, round_trip, round_trip=False).status_code == 200
+    assert patch_trip(client, round_trip, shape="one_way").status_code == 200
 
 
 @pytest.mark.parametrize("field", ["return_title", "return_notes"])
 def test_one_way_is_refused_while_the_return_has_a_title_or_remark(client, round_trip, field):
     patch_trip(client, round_trip, **{field: "回彰化"})
-    refused = patch_trip(client, round_trip, round_trip=False)
+    refused = patch_trip(client, round_trip, shape="one_way")
     assert refused.status_code == 422
     assert "title or remark" in refused.json()["detail"]
     # Mirror: cleared in the same body, allowed.
-    assert patch_trip(client, round_trip, round_trip=False, **{field: None}).status_code == 200
+    assert patch_trip(client, round_trip, shape="one_way", **{field: None}).status_code == 200
 
 
 def test_going_one_way_clears_sections_and_keeps_the_rest(client, round_trip):
     add(client, round_trip)
-    body = patch_trip(client, round_trip, round_trip=False).json()
+    body = patch_trip(client, round_trip, shape="one_way").json()
     assert [leg["section"] for leg in body["legs"]] == [None]
     assert (body["notes"], body["outbound_title"], body["outbound_notes"]) == ("帶傘", "去台中", "靠窗")
 
 
 def test_the_overall_remark_is_apart_from_the_section_remarks(client, trip):
     patch_trip(client, trip, notes="整趟")
-    body = patch_trip(client, trip, round_trip=True, outbound_notes="去", return_notes="回").json()
+    body = patch_trip(client, trip, shape="round_trip", outbound_notes="去", return_notes="回").json()
     assert (body["notes"], body["outbound_notes"], body["return_notes"]) == ("整趟", "去", "回")
     assert patch_trip(client, trip, outbound_notes="改").json()["notes"] == "整趟"
     assert patch_trip(client, trip, notes="也改").json()["outbound_notes"] == "改"
@@ -411,9 +411,9 @@ def test_the_overall_remark_is_apart_from_the_section_remarks(client, trip):
 def test_the_outbound_remark_does_not_block_one_way_and_comes_back(client, round_trip):
     """Only 回程 refuses: 去程's title and remark are kept, not shown, and come
     back with the round trip."""
-    assert patch_trip(client, round_trip, round_trip=False).status_code == 200
-    assert patch_trip(client, round_trip, round_trip=True).json()["outbound_notes"] == "靠窗"
+    assert patch_trip(client, round_trip, shape="one_way").status_code == 200
+    assert patch_trip(client, round_trip, shape="round_trip").json()["outbound_notes"] == "靠窗"
 
 
 def test_a_null_round_trip_is_a_422(client, trip):
-    assert patch_trip(client, trip, round_trip=None).status_code == 422
+    assert patch_trip(client, trip, shape=None).status_code == 422

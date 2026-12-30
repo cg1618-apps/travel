@@ -1,7 +1,8 @@
 /**
  * 行程: every trip, on four tabs - 一般, 範本, 保存 and 自動保存（n / 10）.
  *
- * Compact on purpose: a card per trip with one line per leg, enough to tell
+ * Compact on purpose: a card per trip with one line per leg (per day on a 多日
+ * trip), enough to tell
  * trips apart and see when each one leaves. The whole trip - booking codes,
  * prices, the packing list - is one click away on /trips/:id, the way a list
  * is on /lists/:id. 刪除模式 lives in the 自動保存 tab, where old trips pile up.
@@ -17,9 +18,12 @@ import { ErrorState, LoadingState } from '../components/States'
 import { send, useApiMutation, useApiQuery } from '../hooks/useApiQuery'
 import { keysFor } from '../lib/keys'
 import { AUTO_SAVE_LIMIT, TABS, autofillName, isAutoSaved, tabCounts } from '../lib/kinds'
-import { KIND_LABELS, USAGE_LABELS } from '../lib/labels'
+import { KIND_LABELS, SHAPES, SHAPE_LABELS, USAGE_LABELS } from '../lib/labels'
+import { daySummary } from '../lib/days'
+import { parseWholeNumber } from '../lib/numbers'
 import { firstLine, legSummary, needsStartDate, readinessBadges, sortLegs } from '../lib/trips'
 
+const MAX_DAYS = 60
 const INDEX = ['trips', 'index']
 const inputClass = 'rounded-md border border-border bg-canvas px-2 py-1.5 text-sm text-text min-w-0'
 const smallButton = 'rounded-md border border-border-strong px-3 text-sm text-text-muted'
@@ -35,7 +39,8 @@ const EMPTY = {
 /**
  * A name, 一般 or 範本, an optional 從範本 and + 新增行程. Picking a template
  * fills the name unless one was typed. A template with a timed leg needs a 出發日期,
- * the Taipei day its earliest departure moves to. `pending` holds 建立 while a create
+ * the Taipei day its earliest departure moves to; so does a new 多日 trip, which
+ * also takes a number of days. A copy keeps its template's shape. `pending` holds 建立 while a create
  * is in flight, so a second click cannot make a second trip.
  */
 function CreateTrip({ templates, pending, failed, onCreate, onCancel }) {
@@ -44,9 +49,16 @@ function CreateTrip({ templates, pending, failed, onCreate, onCancel }) {
   const [kind, setKind] = useState('free')
   const [templateId, setTemplateId] = useState('')
   const [startDate, setStartDate] = useState('')
+  const [shape, setShape] = useState('one_way')
+  const [dayCount, setDayCount] = useState('1')
   const template = templates.find((row) => String(row.id) === templateId)
-  const dateNeeded = template ? needsStartDate(template) : false
-  const ready = Boolean(name.trim()) && (!dateNeeded || Boolean(startDate))
+  const newDays = !template && shape === 'multi_day'
+  const dateNeeded = template ? needsStartDate(template) : newDays
+  const days = parseWholeNumber(dayCount)
+  const ready =
+    Boolean(name.trim()) &&
+    (!dateNeeded || Boolean(startDate)) &&
+    (!newDays || (days >= 1 && days <= MAX_DAYS))
 
   const pickTemplate = (id) => {
     const source = templates.find((row) => String(row.id) === id)
@@ -60,8 +72,11 @@ function CreateTrip({ templates, pending, failed, onCreate, onCancel }) {
     const payload = { name: name.trim(), kind }
     if (template) {
       payload.copy_from_id = template.id
-      if (dateNeeded) payload.start_date = startDate
+    } else {
+      payload.shape = shape
+      if (newDays) payload.day_count = days
     }
+    if (dateNeeded) payload.start_date = startDate
     onCreate(payload)
   }
 
@@ -100,6 +115,20 @@ function CreateTrip({ templates, pending, failed, onCreate, onCancel }) {
           ))}
         </select>
       )}
+      {!template && (
+        <select
+          aria-label="行程型態"
+          value={shape}
+          onChange={(event) => setShape(event.target.value)}
+          className={inputClass}
+        >
+          {SHAPES.map((value) => (
+            <option key={value} value={value}>
+              {SHAPE_LABELS[value]}
+            </option>
+          ))}
+        </select>
+      )}
       {dateNeeded && (
         <input
           type="date"
@@ -108,6 +137,18 @@ function CreateTrip({ templates, pending, failed, onCreate, onCancel }) {
           onChange={(event) => setStartDate(event.target.value)}
           className={inputClass}
         />
+      )}
+      {newDays && (
+        <label className="flex items-center gap-1 text-sm text-text-muted">
+          <input
+            inputMode="numeric"
+            aria-label="天數"
+            value={dayCount}
+            onChange={(event) => setDayCount(event.target.value)}
+            className={`${inputClass} w-14`}
+          />
+          天
+        </label>
       )}
       <button
         type="button"
@@ -131,11 +172,14 @@ function CreateTrip({ templates, pending, failed, onCreate, onCancel }) {
 
 /**
  * One trip: name, 已準備完成 or 未準備完成 and 已買票 or 未買票 (none on a
- * 範本), a 狀態 badge on 一般, one line per leg. 保存 and 自動保存 cards add the first line of
+ * 範本), a 狀態 badge on 一般, one line per leg, or per day of a 多日 trip. 保存 and 自動保存 cards add the first line of
  * 保存備註.
  */
 function TripCard({ trip, selecting, selected, onToggle }) {
-  const legs = sortLegs(trip.legs)
+  const lines =
+    trip.shape === 'multi_day'
+      ? trip.days.map((day) => ({ id: day.id, text: daySummary(day, trip.legs) }))
+      : sortLegs(trip.legs).map((leg) => ({ id: leg.id, text: legSummary(leg) }))
   const note = (trip.kind === 'saved' || isAutoSaved(trip)) && firstLine(trip.archive_note)
   return (
     <li className="flex items-start gap-3 border-b border-border px-4 py-3">
@@ -161,12 +205,12 @@ function TripCard({ trip, selecting, selected, onToggle }) {
           </span>
         </span>
         {note && <span className="block text-xs text-text-faint">{note}</span>}
-        {legs.length === 0 ? (
+        {lines.length === 0 ? (
           <span className="block text-sm text-text-faint">沒有行程段</span>
         ) : (
-          legs.map((leg) => (
-            <span key={leg.id} className="block text-sm tabular-nums text-text-muted">
-              {legSummary(leg)}
+          lines.map((line) => (
+            <span key={line.id} className="block text-sm tabular-nums text-text-muted">
+              {line.text}
             </span>
           ))
         )}

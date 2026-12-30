@@ -97,7 +97,7 @@ function Trips({ trips, now }) {
               ))}
             </span>
             <span className="shrink-0 text-sm tabular-nums text-text-muted">
-              {tripDateRange(trip.legs) ?? '沒有行程段'}
+              {tripDateRange(trip) ?? '沒有行程段'}
             </span>
           </Link>
         </li>

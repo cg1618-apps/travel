@@ -59,19 +59,23 @@ class PackingList(Base, TimestampMixin, KindMixin):
         "TripLeg", back_populates="packing_list", uselist=False, passive_deletes=True
     )
 
-    def _leg_departs_at(self):
-        return self.trip_leg.departs_at if self.trip_leg is not None else None
+    def _leg_day(self) -> date | None:
+        """The Taipei day the linked leg gives: its departure's, else the day of
+        a multi-day trip it is on; None when it has neither."""
+        leg = self.trip_leg
+        if leg is None:
+            return None
+        if leg.departs_at is not None:
+            return leg.departs_at.astimezone(TAIPEI).date()
+        return leg.day.date if leg.day is not None else None
 
     @property
     def effective_departure_at(self) -> date | None:
-        """The linked leg's Taipei calendar day when it has a departure time,
-        else the list's own date - including while linked to an undated leg."""
-        departs = self._leg_departs_at()
-        if departs is not None:
-            return departs.astimezone(TAIPEI).date()
-        return self.departure_at
+        """The day the linked leg gives when it gives one, else the list's own
+        date - including while linked to an undated leg."""
+        return self._leg_day() or self.departure_at
 
     @property
     def departure_source(self) -> str:
         """`trip_leg` only while the leg actually supplies the date."""
-        return "trip_leg" if self._leg_departs_at() is not None else "list"
+        return "trip_leg" if self._leg_day() is not None else "list"

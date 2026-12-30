@@ -3,6 +3,7 @@
  * whatever timezone the viewing device is in.
  */
 
+import { entryName } from './entryTypes'
 import { DONE_LABEL, NOT_DONE_LABEL, TICKET_STATUS_LABELS } from './labels'
 import { untickedLabels } from './legTypes'
 
@@ -86,26 +87,49 @@ function latest(values) {
  * "09/24" for a trip's first day, "09/24 – 09/28" across days; null when no
  * leg has a time. A leg with one time counts that time as both its ends.
  */
-export function tripDateRange(legs) {
-  const first = earliest(legs.map(legStart))
-  const last = latest(legs.map(legEnd))
-  if (first === null) return null
-  const short = (instant) => taipeiDay(new Date(instant).toISOString()).slice(5).replace('-', '/')
-  const start = short(first)
-  const end = short(last)
+export function tripDateRange(trip) {
+  const span = tripSpan(trip)
+  if (span === null) return null
+  const short = (day) => day.slice(5).replace('-', '/')
+  const start = short(span.from)
+  const end = short(span.to)
   return start === end ? start : `${start} – ${end}`
 }
 
-/** A trip's start, for the dashboard's order: its earliest departure, ms, or null. */
-export const tripStart = (trip) => earliest(trip.legs.map((leg) => leg.departs_at))
+const DAY_MS = 86_400_000
+const isMultiDay = (trip) => trip.shape === 'multi_day'
+const midnight = (day) => ms(`${day}T00:00:00+08:00`)
 
-/** A trip's end, for 已結束: its latest arrival, else departure, ms, or null. */
-export const tripEnd = (trip) => latest(trip.legs.map(legEnd))
+/** A trip's start, for the dashboard's order: Day 1 at Taipei 00:00 on a 多日
+ * trip, else its earliest departure; ms, or null. */
+export const tripStart = (trip) =>
+  isMultiDay(trip) ? midnight(trip.start_date) : earliest(trip.legs.map((leg) => leg.departs_at))
 
-/** The earliest departure as an instant string, or null: what a copy starts from. */
-export function firstDeparture(legs) {
-  const first = earliest(legs.map((leg) => leg.departs_at))
-  return first === null ? null : new Date(first).toISOString()
+/** A trip's end, for 已結束: its latest arrival, else departure, ms, or null. A
+ * 多日 trip lasts at least to the end of its last day. */
+export function tripEnd(trip) {
+  const last = latest(trip.legs.map(legEnd))
+  return isMultiDay(trip) ? Math.max(midnight(trip.days.at(-1).date) + DAY_MS, last ?? 0) : last
+}
+
+/** The first and last Taipei day a trip covers, `{ from, to }`, or null. */
+export function tripSpan(trip) {
+  const first = earliest(trip.legs.map(legStart))
+  const last = latest(trip.legs.map(legEnd))
+  const day = (instant) => taipeiDay(new Date(instant).toISOString())
+  if (isMultiDay(trip)) {
+    const end = trip.days.at(-1).date
+    return { from: trip.start_date, to: last !== null && day(last) > end ? day(last) : end }
+  }
+  return first === null ? null : { from: day(first), to: day(last) }
+}
+
+/** The Taipei day a copy moves from: Day 1, or the earliest departure's; null
+ * when there is neither. */
+export function copyStart(trip) {
+  if (isMultiDay(trip)) return trip.start_date
+  const first = earliest(trip.legs.map((leg) => leg.departs_at))
+  return first === null ? null : taipeiDay(new Date(first).toISOString())
 }
 
 /**
@@ -127,10 +151,8 @@ export function samePlaces(backup, entry) {
   return backup.from_place === entry.from_place && backup.to_place === entry.to_place
 }
 
-/** A copy needs a start date only when some leg has a time to move. */
-export function needsStartDate(trip) {
-  return trip.legs.some((leg) => leg.departs_at)
-}
+/** A copy needs a start date only when there is a day to move from. */
+export const needsStartDate = (trip) => copyStart(trip) !== null
 
 /**
  * The arrival field after the departure is changed: an empty arrival takes
@@ -171,8 +193,8 @@ export function readinessBadges(trip) {
 }
 
 /** One line per template leg whose packing list the copy did not carry. */
-export function unlinkedNotice({ from_place: from, to_place: to, packing_list_name: list }) {
-  return `「${from} → ${to}」在範本中連結了「${list}」，請自行連結打包清單。`
+export function unlinkedNotice({ packing_list_name: list, ...entry }) {
+  return `「${entryName(entry)}」在範本中連結了「${list}」，請自行連結打包清單。`
 }
 
 /** The first line with anything on it, for a one-line preview; null when none. */
