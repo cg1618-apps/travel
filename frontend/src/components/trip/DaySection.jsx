@@ -4,16 +4,25 @@
  * end of what comes before it (`nextStart`).
  *
  * An entry is dragged within its day by its ⠿; its ⋯ adds another below it or
- * moves it to another day. Timed entries keep time order, so a drop that would
+ * moves it to another day, and attaches a meal to another entry. Timed entries keep time order, so a drop that would
  * break it is put back and says why.
  */
 
 import { useState } from 'react'
 
-import { dayHeading, dayName, entriesOf, keepsTimeOrder, laterNights, moved, nextStart } from '../../lib/days'
+import {
+  attachTargets,
+  dayHeading,
+  dayName,
+  entriesOf,
+  keepsTimeOrder,
+  laterNights,
+  moved,
+  nextStart,
+} from '../../lib/days'
 import { entryName } from '../../lib/entryTypes'
 import { ENTRY_TYPES, ENTRY_TYPE_LABELS } from '../../lib/labels'
-import { timeValue } from '../../lib/times'
+import { NO_TIMES, timeValue } from '../../lib/times'
 import { TextAreaCell, TextCell } from '../Cell'
 import { ConfirmDialog } from '../ConfirmDialog'
 import { RowMenu } from '../RowMenu'
@@ -61,12 +70,13 @@ function InsertBelow({ day, starting, ticketTypes, onAdd, onClose }) {
   )
 }
 
-/** 移到別天: an entry's times go with it. */
-function MoveToDay({ leg, days, onMove, onClose }) {
+/** A select an entry's ⋯ opens: where to move or attach it. `options` are
+ * `{ id, label }`. */
+function PickPlace({ label, prompt, options, onPick, onClose }) {
   const [problem, setProblem] = useState(null)
-  const move = async (dayId) => {
+  const pick = async (id) => {
     try {
-      await onMove(Number(dayId))
+      await onPick(Number(id))
     } catch {
       setProblem('發生錯誤')
     }
@@ -75,21 +85,19 @@ function MoveToDay({ leg, days, onMove, onClose }) {
     <div className="flex flex-wrap items-center gap-2">
       <select
         autoFocus
-        aria-label={`把「${entryName(leg)}」移到`}
+        aria-label={label}
         value=""
-        onChange={(event) => move(event.target.value)}
+        onChange={(event) => pick(event.target.value)}
         className={inputClass}
       >
         <option value="" disabled>
-          移到哪一天
+          {prompt}
         </option>
-        {days
-          .filter((day) => day.id !== leg.day_id)
-          .map((day) => (
-            <option key={day.id} value={day.id}>
-              {dayHeading(day)}
-            </option>
-          ))}
+        {options.map((option) => (
+          <option key={option.id} value={option.id}>
+            {option.label}
+          </option>
+        ))}
       </select>
       <button type="button" onClick={onClose} className={smallButton}>
         取消
@@ -100,11 +108,15 @@ function MoveToDay({ leg, days, onMove, onClose }) {
 }
 
 /** One entry, and what its ⋯ opened beneath it. */
-function DayEntry({ leg, day, days, startingAfter, ticketTypes, actions, onAdd }) {
+function DayEntry({ leg, day, days, targets, startingAfter, ticketTypes, actions, onAdd }) {
   const [opened, setOpened] = useState(null)
   const close = () => setOpened(null)
   const menuActions = [{ label: '在下面新增', onSelect: () => setOpened('insert') }]
   if (days.length > 1) menuActions.push({ label: '移到別天', onSelect: () => setOpened('move') })
+  if (leg.entry_type === 'meal' && targets.length > 0) {
+    menuActions.push({ label: '附加到其他項目', onSelect: () => setOpened('attach') })
+  }
+  const patch = (changes) => actions.patchLeg.mutateAsync({ id: leg.id, changes })
   const Card = leg.entry_type === 'transport' ? LegCard : PlaceCard
   return (
     <SortableItem id={leg.id} as="li" className="flex flex-col gap-3 rounded-md">
@@ -126,10 +138,22 @@ function DayEntry({ leg, day, days, startingAfter, ticketTypes, actions, onAdd }
         />
       )}
       {opened === 'move' && (
-        <MoveToDay
-          leg={leg}
-          days={days}
-          onMove={(day_id) => actions.patchLeg.mutateAsync({ id: leg.id, changes: { day_id } })}
+        <PickPlace
+          label={`把「${entryName(leg)}」移到`}
+          prompt="移到哪一天"
+          options={days
+            .filter((other) => other.id !== leg.day_id)
+            .map((other) => ({ id: other.id, label: dayHeading(other) }))}
+          onPick={(day_id) => patch({ day_id })}
+          onClose={close}
+        />
+      )}
+      {opened === 'attach' && (
+        <PickPlace
+          label={`把「${entryName(leg)}」附加到`}
+          prompt="附加到哪個項目"
+          options={targets.map((target) => ({ id: target.id, label: entryName(target) }))}
+          onPick={(attached_to_id) => patch({ attached_to_id })}
           onClose={close}
         />
       )}
@@ -171,7 +195,13 @@ export function DaySection({ day, trip, ticketTypes, actions }) {
   const [confirming, setConfirming] = useState(false)
   const entries = entriesOf(trip, day)
   const nights = laterNights(trip, day)
-  const startingAfter = (leg) => ({ departs: timeValue(nextStart(trip, day, leg)), arrives: '' })
+  const targets = attachTargets(trip, day)
+  const startingAfter = (leg) => {
+    const start = nextStart(trip, day, leg)
+    if (!start) return NO_TIMES
+    const { at, offset } = start
+    return { ...NO_TIMES, departs: timeValue(at, offset), departsOffset: offset, arrivesOffset: offset }
+  }
   const patchDay = (changes) => actions.patchDay.mutate({ id: day.id, changes })
   const addEntry = (payload) =>
     actions.addLeg.mutateAsync({ tripId: trip.id, payload: { ...payload, day_id: day.id } })
@@ -234,6 +264,7 @@ export function DaySection({ day, trip, ticketTypes, actions }) {
                 leg={leg}
                 day={day}
                 days={trip.days}
+                targets={targets}
                 startingAfter={startingAfter}
                 ticketTypes={ticketTypes}
                 actions={actions}
@@ -267,7 +298,7 @@ export function DaySection({ day, trip, ticketTypes, actions }) {
           title={`刪除 ${dayName(day)}？`}
           body={
             entries.length > 0
-              ? `這天的 ${entries.length} 個項目和它們的備案會一起刪除，後面的日子會往前移一天。`
+              ? `這天的 ${entries.length} 個項目、它們的備案和附加的用餐會一起刪除，後面的日子會往前移一天。`
               : '後面的日子會往前移一天。'
           }
           confirmLabel="刪除"

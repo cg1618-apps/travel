@@ -7,7 +7,11 @@ import {
   formatDuration,
   formatLegTimes,
   formatTaipei,
-  fromTaipeiInput,
+  fromLocalValue,
+  isUnderWay,
+  offsetLabel,
+  tripCountdown,
+  tripLength,
   legSummary,
   needsStartDate,
   readinessBadges,
@@ -55,7 +59,7 @@ describe('Taipei conversions', () => {
   })
   it('round-trips an input value', () => {
     expect(taipeiInputValue('2026-09-23T16:30:00Z')).toBe('2026-09-24T00:30')
-    expect(fromTaipeiInput('2026-09-24T00:30')).toBe('2026-09-24T00:30:00+08:00')
+    expect(fromLocalValue('2026-09-24T00:30')).toBe('2026-09-24T00:30:00+08:00')
   })
 })
 
@@ -248,4 +252,37 @@ describe('readinessBadges', () => {
   it('gives a template none', () => {
     expect(readinessBadges({ kind: 'template', done: false, ticket_status: 'not_bought' })).toEqual([])
   })
+})
+
+describe('a trip on the calendar', () => {
+  const days = ['2027-01-16', '2027-01-17'].map((date, position) => ({ date, position }))
+  const trip = { shape: 'multi_day', start_date: '2027-01-16', days, legs: [] }
+  const undated = { shape: 'one_way', legs: [{ departs_at: null, arrives_at: null }] }
+
+  it('counts both its first day and its last', () => {
+    expect(tripLength(trip)).toBe(2)
+    expect(tripLength(undated)).toBeNull()
+  })
+  it('is under way from its first day to its last', () => {
+    const on = ['2027-01-15', '2027-01-16', '2027-01-17', '2027-01-18'].map((day) => isUnderWay(trip, day))
+    expect(on).toEqual([false, true, true, false])
+    expect(isUnderWay(undated, '2027-01-16')).toBe(false)
+  })
+  it('counts down to it, then through it', () => {
+    const said = ['2027-01-13', '2027-01-15', '2027-01-16', '2027-01-17', '2027-01-18']
+      .map((day) => tripCountdown(trip, day))
+    expect(said).toEqual(['3 天後', '明天', '今天', '第 2 天', null])
+  })
+  it('takes each day from the clock where it happens', () => {
+    const flight = {
+      departs_at: '2027-01-16T00:30:00+09:00', departs_utc_offset: 540,
+      arrives_at: '2027-01-15T17:00:00-08:00', arrives_utc_offset: -480,
+    }
+    expect(tripDateRange({ shape: 'one_way', legs: [flight] })).toBe('01/15 – 01/16')
+    expect(tripDateRange({ shape: 'one_way', legs: [{ ...flight, arrives_at: null }] })).toBe('01/16')
+  })
+})
+
+it('names an offset', () => {
+  expect([null, 540, -210, 0].map(offsetLabel)).toEqual(['UTC+8', 'UTC+9', 'UTC-3:30', 'UTC+0'])
 })

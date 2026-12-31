@@ -20,7 +20,7 @@ export function leavingText(departureAt, source, today) {
 }
 
 /**
- * How far through the list you are, as the header's three pieces. Null for an
+ * How far through the list you are, as the header's four pieces. Null for an
  * empty list, which has no progress to report.
  *
  * "Settled" is anything not 未打包: a 不需打包 item is as finished as a packed
@@ -29,12 +29,14 @@ export function leavingText(departureAt, source, today) {
 export function progressParts(items) {
   if (items.length === 0) return null
   const settled = items.filter((item) => item.status !== 'not_packed').length
+  const unpacked = items.length - settled
   const unchecked = items.filter(
     (item) => item.needs_double_check && !item.double_checked,
   ).length
   const ready = settled === items.length && unchecked === 0
   return {
     settled: `已處理 ${settled} / ${items.length}`,
+    unpacked: unpacked > 0 ? ` · ${unpacked} 項待打包` : null,
     unchecked: unchecked > 0 ? ` · ${unchecked} 項待確認` : null,
     ready: ready ? ' · 可以出發了' : null,
   }

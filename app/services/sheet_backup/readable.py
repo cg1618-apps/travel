@@ -10,7 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 
-from app.constants import TAIPEI, EntryType, Kind, Leg, Status, TripShape
+from app.constants import TAIPEI, TAIPEI_UTC_OFFSET, EntryType, Kind, Leg, Status, TripShape
 from app.models import (
     PackingItem,
     PackingList,
@@ -20,6 +20,7 @@ from app.models import (
     Trip,
     TripLeg,
 )
+from app.models.base import at_offset
 from app.services.domain.leg_types import enabled_labels, shows
 from app.services.domain.trip_days import entries_of
 
@@ -34,6 +35,11 @@ TIMING_LABELS = {
 }
 NEED_LABELS = {"need": "需要", "bring": "需帶", "buy": "需買"}
 ENTRY_TYPE_LABELS = {"spot": "景點", "meal": "用餐", "lodging": "住宿"}
+MEAL_TYPE_LABELS = {
+    "breakfast": "早餐", "lunch": "午餐", "afternoon_tea": "下午茶", "dinner": "晚餐",
+    "late_night": "消夜", "snack": "點心", "other": "其他",
+}
+FLEXIBLE_LABEL = "彈性時間"
 LEG_LABELS = {"outbound": "去程", "return": "回程"}
 ADVANCE_TICKET_LABELS = {True: "需要", False: "不需要"}
 KIND_LABELS = {"template": "範本", "saved": "保存", "free": "一般"}
@@ -106,6 +112,16 @@ def taipei(value: datetime | None) -> str:
     return value.astimezone(TAIPEI).strftime("%Y-%m-%d %H:%M") if value else ""
 
 
+def entry_time_cell(value: datetime | None, offset: int | None) -> str:
+    """An entry's time where it is: `2026-12-31 18:00`, and ` (UTC+9)` after it
+    anywhere but on Taiwan's clock."""
+    if value is None or offset in (None, TAIPEI_UTC_OFFSET):
+        return taipei(value)
+    hours, minutes = divmod(abs(offset), 60)
+    zone = f"UTC{'-' if offset < 0 else '+'}{hours}" + (f":{minutes:02d}" if minutes else "")
+    return f"{at_offset(value, offset).strftime('%Y-%m-%d %H:%M')} ({zone})"
+
+
 def _text(value) -> str | int:
     """A cell: null is blank, a number stays a number, anything else is text."""
     if value is None:
@@ -136,8 +152,9 @@ ITEM_HEADERS = ["類別", "項目", "細節", "需求", "數量", "已打包數�
 LEG_HEADERS = ["出發地點", "目的地", "出發時間", "抵達時間", "類型", "方向", "交通工具", "車號",
                "座位", "價錢", "車票類型", "已訂票", "已付款", "已取票", "訂票代碼", "備註",
                "打包清單"]
-#: A multi-day trip's: 出發地點 is also where a spot, a meal or a sleep is.
-DAY_HEADERS = [*LEG_HEADERS, "同行", "房型", "房號", "內容"]
+#: A multi-day trip's, and any trip's with a meal attached: 出發地點 is also the
+#: name of a spot, a meal or a sleep.
+DAY_HEADERS = [*LEG_HEADERS, "同行", "房型", "房號", "內容", "用餐地點"]
 TRANSPORT_HEADERS = ["目標起點", "目標終點", "交通工具", "提前買票", "方向", "起點", "終點",
                      "實際起點", "實際終點", "價錢", "時間", "班次間隔", "平日班次",
                      "假日班次", "路線圖", "時刻表", "即時動態", "備註"]
@@ -193,7 +210,8 @@ def _shown(leg: TripLeg, field: str):
 
 def _type_cell(leg: TripLeg) -> str:
     if leg.entry_type != EntryType.TRANSPORT:
-        return ENTRY_TYPE_LABELS[leg.entry_type]
+        label = ENTRY_TYPE_LABELS[leg.entry_type]
+        return f"{label} · {MEAL_TYPE_LABELS[leg.meal_type]}" if leg.meal_type else label
     label = TRANSPORT_TYPE_LABELS[leg.transport_type]
     if leg.ride_type and shows(leg, "ride_type"):
         return f"{label} · {RIDE_TYPE_LABELS[leg.ride_type]}"
@@ -204,8 +222,10 @@ def leg_row(leg: TripLeg) -> list:
     return [
         leg.from_place or leg.place,
         _text(leg.to_place),
-        taipei(leg.departs_at),
-        taipei(leg.arrives_at),
+        FLEXIBLE_LABEL
+        if leg.flexible_time
+        else entry_time_cell(leg.departs_at, leg.departs_utc_offset),
+        entry_time_cell(leg.arrives_at, leg.arrives_utc_offset),
         _type_cell(leg),
         _shown(leg, "direction"),
         _shown(leg, "service"),
@@ -229,16 +249,21 @@ def _leg_order(leg: TripLeg) -> tuple:
 
 def day_row(leg: TripLeg) -> list:
     return [*leg_row(leg), _text(leg.companions), _text(leg.room_type), _text(leg.room_number),
-            _text(leg.content)]
+            _text(leg.content), _text(leg.location)]
 
 
 def _leg_rows(leg: TripLeg, row: Callable[[TripLeg], list] = leg_row) -> list[list]:
-    """An entry's row, then a row per 備案, marked in its first cell."""
+    """An entry's row, then a row per 備案 and per attached meal, each marked in
+    its first cell. A meal's own 備案 follow it."""
     backups = (
         [f"備案：{backup.from_place or backup.place}", *row(backup)[1:]]
         for backup in sorted(leg.backups, key=_leg_order)
     )
-    return [row(leg), *backups]
+    rows = [row(leg), *backups]
+    for meal in sorted(leg.meals, key=_leg_order):
+        first, *rest = _leg_rows(meal, row)
+        rows += [[f"附加：{first[0]}", *first[1:]], *rest]
+    return rows
 
 
 def _day_blocks(trip: Trip) -> list[list]:
@@ -271,8 +296,12 @@ def trip_matrix(trip: Trip) -> list[list]:
     ]
     if trip.shape == TripShape.MULTI_DAY:
         return [*header, *_day_blocks(trip)]
+    # A meal has columns no transport does.
+    headers, cells = (
+        (DAY_HEADERS, day_row) if any(leg.meals for leg in legs) else (LEG_HEADERS, leg_row)
+    )
     if trip.shape == TripShape.ONE_WAY:
-        return [*header, [], LEG_HEADERS, *(row for leg in legs for row in _leg_rows(leg))]
+        return [*header, [], headers, *(row for leg in legs for row in _leg_rows(leg, cells))]
     sections = (
         (Leg.OUTBOUND, trip.outbound_title, trip.outbound_notes),
         (Leg.RETURN, trip.return_title, trip.return_notes),
@@ -283,14 +312,14 @@ def trip_matrix(trip: Trip) -> list[list]:
             [],
             [LEG_LABELS[section], _text(title)],
             ["備註", _text(remark)],
-            LEG_HEADERS,
+            headers,
             # A leg with no section on a round trip cannot be stored by the
             # API; one put there by hand reads as 去程, as the screen shows it.
             *(
                 row
                 for leg in legs
                 if (leg.section or Leg.OUTBOUND) == section
-                for row in _leg_rows(leg)
+                for row in _leg_rows(leg, cells)
             ),
         ]
     return rows

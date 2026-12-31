@@ -1,7 +1,8 @@
 /**
  * The front page: a month calendar marking every trip's days, then 一般 lists
  * and trips that are 使用中 or 未來使用, soonest start first (`onDashboard`).
- * A row whose end has passed says 已結束; a trip says whether it is ready and
+ * A row that is today's - a list leaving today, a trip under way - has a
+ * coloured background. A row whose end has passed says 已結束; a trip says whether it is ready and
  * whether its tickets are bought. Nothing to add or edit.
  *
  * Every other shelf - 自動保存, 保存, 範本 - and every create form are on
@@ -14,10 +15,11 @@ import { endpoints } from '../api/endpoints'
 import { ErrorState, LoadingState } from '../components/States'
 import TripCalendar from '../components/TripCalendar'
 import { useApiQuery } from '../hooks/useApiQuery'
+import { taipeiToday } from '../lib/calendar'
 import { everyRow, hasEnded, legsByList, onDashboard } from '../lib/kinds'
 import { ENDED_LABEL, LEG_LABELS, USAGE_LABELS } from '../lib/labels'
-import { departureLabel } from '../lib/timing'
-import { readinessBadges, tripDateRange } from '../lib/trips'
+import { dateLabel, departureLabel } from '../lib/timing'
+import { isUnderWay, readinessBadges, tripCountdown, tripDateRange } from '../lib/trips'
 
 function Section({ title, more, children }) {
   return (
@@ -51,14 +53,27 @@ function Badge({ missing = false, children }) {
   )
 }
 
-function Lists({ rows, linkedLegs, now }) {
+const rowClass = (isToday) => `border-b border-border ${isToday ? 'bg-today' : 'bg-surface'}`
+
+/** 處理完成, or in red how far along a list with something 未打包 is. */
+function Settled({ row }) {
+  if (row.item_count === 0) return '沒有項目'
+  if (row.settled_count === row.item_count) return '處理完成'
+  return (
+    <span className="font-semibold text-danger">
+      已處理 {row.settled_count} / {row.item_count}
+    </span>
+  )
+}
+
+function Lists({ rows, linkedLegs, now, today }) {
   if (rows.length === 0) {
     return <Empty>目前沒有使用中或未來使用的清單。</Empty>
   }
   return (
     <ul className="m-0 list-none border-t border-border p-0">
       {rows.map((row) => (
-        <li key={row.id} className="border-b border-border bg-surface">
+        <li key={row.id} className={rowClass(row.departure_at === today)}>
           <Link
             to={`/lists/${row.id}`}
             className="flex items-baseline justify-between gap-3 px-4 py-3 text-text no-underline"
@@ -70,8 +85,10 @@ function Lists({ rows, linkedLegs, now }) {
               {hasEnded(row, now, linkedLegs) && <Badge>{ENDED_LABEL}</Badge>}
             </span>
             <span className="shrink-0 text-sm tabular-nums text-text-muted">
-              {departureLabel(row.departure_at, now)} · 已處理 {row.settled_count} /{' '}
-              {row.item_count}
+              {row.departure_at
+                ? `${dateLabel(row.departure_at, today)} · ${departureLabel(row.departure_at, today)}`
+                : '未設定日期'}{' '}
+              · <Settled row={row} />
             </span>
           </Link>
         </li>
@@ -80,14 +97,14 @@ function Lists({ rows, linkedLegs, now }) {
   )
 }
 
-function Trips({ trips, now }) {
+function Trips({ trips, now, today }) {
   if (trips.length === 0) {
     return <Empty>目前沒有使用中或未來使用的行程。</Empty>
   }
   return (
     <ul className="m-0 list-none border-t border-border p-0">
       {trips.map((trip) => (
-        <li key={trip.id} className="border-b border-border bg-surface">
+        <li key={trip.id} className={rowClass(isUnderWay(trip, today))}>
           <Link
             to={`/trips/${trip.id}`}
             className="flex items-baseline justify-between gap-3 px-4 py-3 text-text no-underline"
@@ -103,7 +120,9 @@ function Trips({ trips, now }) {
               ))}
             </span>
             <span className="shrink-0 text-sm tabular-nums text-text-muted">
-              {tripDateRange(trip) ?? '沒有行程段'}
+              {[tripDateRange(trip) ?? '沒有行程段', tripCountdown(trip, today)]
+                .filter(Boolean)
+                .join(' · ')}
             </span>
           </Link>
         </li>
@@ -122,6 +141,7 @@ export default function Dashboard() {
   }
 
   const now = new Date()
+  const today = taipeiToday(now).key
   // A linked list ends with its leg, which only the trips know.
   const linkedLegs = legsByList(everyRow(trips.data))
 
@@ -131,10 +151,10 @@ export default function Dashboard() {
       {/* Every trip but templates, whose dates are only a starting point. */}
       <TripCalendar trips={everyRow(trips.data).filter((trip) => trip.kind !== 'template')} />
       <Section title="清單" more={{ to: '/lists', label: '所有清單' }}>
-        <Lists rows={onDashboard(lists.data.free)} linkedLegs={linkedLegs} now={now} />
+        <Lists rows={onDashboard(lists.data.free)} linkedLegs={linkedLegs} now={now} today={today} />
       </Section>
       <Section title="行程" more={{ to: '/trips', label: '所有行程' }}>
-        <Trips trips={onDashboard(trips.data.free)} now={now} />
+        <Trips trips={onDashboard(trips.data.free)} now={now} today={today} />
       </Section>
     </main>
   )

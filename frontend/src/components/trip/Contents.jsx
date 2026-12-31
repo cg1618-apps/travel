@@ -1,7 +1,7 @@
 /**
  * The parts of a 來回 or 多日 trip, to jump between: a bar beside the entries
  * on a wide screen, a row in the sticky header on a narrow one. Each shows its
- * title, or 去程 / Day 1 when it has none, and its date.
+ * whole title, or 去程 / Day 1 when it has none, and its date.
  */
 
 const jumpTo = (id) => {
@@ -26,7 +26,7 @@ export function ContentsBar({ parts }) {
               className={`${item} w-full px-3 py-1.5`}
               style={{ minHeight: 0 }}
             >
-              <span className="block truncate text-sm">{part.title}</span>
+              <span className="block break-words text-sm">{part.title}</span>
               {part.date && (
                 <span className="block text-xs tabular-nums text-text-faint">{part.date}</span>
               )}
@@ -46,7 +46,7 @@ export function ContentsRow({ parts }) {
           key={part.id}
           type="button"
           onClick={() => jumpTo(part.id)}
-          className={`${item} max-w-40 shrink-0 truncate rounded-sm bg-surface-2 px-2 text-xs tabular-nums`}
+          className={`${item} shrink-0 whitespace-nowrap rounded-sm bg-surface-2 px-2 text-xs tabular-nums`}
           style={{ minHeight: 28 }}
         >
           {[part.title, part.date].filter(Boolean).join(' · ')}

@@ -5,7 +5,7 @@
  * trip), enough to tell
  * trips apart and see when each one leaves. The whole trip - booking codes,
  * prices, the packing list - is one click away on /trips/:id, the way a list
- * is on /lists/:id. 刪除模式 lives in the 自動保存 tab, where old trips pile up.
+ * is on /lists/:id. 多選刪除行程 lives in the 自動保存 tab, where old trips pile up.
  */
 
 import { useState } from 'react'
@@ -21,7 +21,15 @@ import { AUTO_SAVE_LIMIT, TABS, autofillName, isAutoSaved, tabCounts } from '../
 import { KIND_LABELS, SHAPES, SHAPE_LABELS, USAGE_LABELS } from '../lib/labels'
 import { daySummary } from '../lib/days'
 import { parseWholeNumber } from '../lib/numbers'
-import { firstLine, legSummary, needsStartDate, readinessBadges, sortLegs } from '../lib/trips'
+import {
+  firstLine,
+  legSummary,
+  needsStartDate,
+  readinessBadges,
+  sortLegs,
+  tripDateRange,
+  tripLength,
+} from '../lib/trips'
 
 const MAX_DAYS = 60
 const INDEX = ['trips', 'index']
@@ -172,15 +180,16 @@ function CreateTrip({ templates, pending, failed, onCreate, onCancel }) {
 }
 
 /**
- * One trip: name, 已準備完成 or 未準備完成 and 已買票 or 未買票 (none on a
- * 範本), a 狀態 badge on 一般, one line per leg, or per day of a 多日 trip. 保存 and 自動保存 cards add the first line of
+ * One trip: name, a 狀態 badge on 一般, 已準備完成 or 未準備完成 and 已買票 or
+ * 未買票 (none on a 範本), under them its dates and how many days they are, then one line per leg, or per day of a 多日 trip. 保存 and 自動保存 cards add the first line of
  * 保存備註.
  */
 function TripCard({ trip, selecting, selected, onToggle }) {
   const lines =
     trip.shape === 'multi_day'
-      ? trip.days.map((day) => ({ id: day.id, text: daySummary(day, trip.legs) }))
+      ? trip.days.map((day) => ({ id: day.id, text: daySummary(day) }))
       : sortLegs(trip.legs).map((leg) => ({ id: leg.id, text: legSummary(leg) }))
+  const dates = tripDateRange(trip)
   const note = (trip.kind === 'saved' || isAutoSaved(trip)) && firstLine(trip.archive_note)
   return (
     <li className="flex items-start gap-3 border-b border-border px-4 py-3">
@@ -194,15 +203,22 @@ function TripCard({ trip, selecting, selected, onToggle }) {
         />
       )}
       <Link to={`/trips/${trip.id}`} className="min-w-0 flex-1 text-text no-underline">
-        <span className="flex items-center justify-between gap-2">
+        <span className="flex items-start justify-between gap-2">
           <span className="min-w-0 font-semibold">{trip.name}</span>
-          <span className="flex shrink-0 gap-1">
-            {readinessBadges(trip).map(({ label, missing }) => (
-              <span key={label} className={missing ? missingBadge : badge}>
-                {label}
+          <span className="flex shrink-0 flex-col items-end gap-1">
+            <span className="flex gap-1">
+              {trip.kind === 'free' && <span className={badge}>{USAGE_LABELS[trip.usage]}</span>}
+              {readinessBadges(trip).map(({ label, missing }) => (
+                <span key={label} className={missing ? missingBadge : badge}>
+                  {label}
+                </span>
+              ))}
+            </span>
+            {dates && (
+              <span className="text-sm tabular-nums text-text-muted">
+                {dates} · 共 {tripLength(trip)} 天
               </span>
-            ))}
-            {trip.kind === 'free' && <span className={badge}>{USAGE_LABELS[trip.usage]}</span>}
+            )}
           </span>
         </span>
         {note && <span className="block text-xs text-text-faint">{note}</span>}
@@ -221,7 +237,7 @@ function TripCard({ trip, selecting, selected, onToggle }) {
 }
 
 /**
- * One tab's cards. On 自動保存 it holds 刪除模式: a checkbox per card, 全選,
+ * One tab's cards. On 自動保存 it holds 多選刪除行程: a checkbox per card, 全選,
  * and 刪除所選（n）, confirmed once for the whole selection.
  */
 function TripPanel({ tab, trips, deleting, deleteFailed, onBulkDelete }) {
@@ -252,7 +268,7 @@ function TripPanel({ tab, trips, deleting, deleteFailed, onBulkDelete }) {
               setSelected(new Set())
             }}
           >
-            {selecting ? '完成' : '刪除模式'}
+            {selecting ? '完成' : '多選刪除行程'}
           </button>
           {selecting && (
             <>

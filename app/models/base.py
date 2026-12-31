@@ -1,12 +1,22 @@
 """Shared pieces the model modules build on."""
 
-from datetime import datetime
+from datetime import date, datetime, timedelta, timezone
 from enum import StrEnum
 
 from sqlalchemy import CheckConstraint, DateTime, String, func
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.constants import Kind, Usage
+from app.constants import TAIPEI_UTC_OFFSET, Kind, Usage
+
+
+def at_offset(value: datetime, offset: int | None) -> datetime:
+    """An instant as a clock `offset` minutes from UTC shows it; Taiwan's when null."""
+    minutes = TAIPEI_UTC_OFFSET if offset is None else offset
+    return value.astimezone(timezone(timedelta(minutes=minutes)))
+
+
+def local_day(value: datetime, offset: int | None) -> date:
+    return at_offset(value, offset).date()
 
 
 def in_clause(column: str, vocabulary: type[StrEnum], *, nullable: bool = False) -> str:

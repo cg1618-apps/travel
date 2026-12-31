@@ -19,9 +19,9 @@ import {
   tickLabel,
   toggleableFlags,
 } from '../../lib/legTypes'
-import { timesRefused } from '../../lib/entryTypes'
+import { mealsAfterDelete, timesRefused } from '../../lib/entryTypes'
 import { parseWholeNumber } from '../../lib/numbers'
-import { NO_TIMES, startingTimes, timePayload, timesProblem } from '../../lib/times'
+import { NO_TIMES, startingTimes, timesPayload, timesProblem } from '../../lib/times'
 import { samePlaces } from '../../lib/trips'
 import { SelectCell, TextAreaCell, TextCell } from '../Cell'
 import { Combobox } from '../Combobox'
@@ -29,6 +29,7 @@ import { ConfirmDialog } from '../ConfirmDialog'
 import { LinksField } from '../LinkRows'
 import { PriceCell } from '../PriceCell'
 import { Backups, BookingCode, EntryMenu, Field, PackingListLink, Problem } from './parts'
+import { AttachedMeals } from './PlaceCard'
 import { editButton, hasStatus, inputClass, smallButton } from './shared'
 import { EntryTimes, TimesInputs } from './Times'
 
@@ -240,6 +241,7 @@ export function LegCard({
           <div className="mt-2">
             <PackingListLink leg={leg} onLink={(packing_list_id) => patchAsync({ packing_list_id })} />
           </div>
+          <AttachedMeals leg={leg} day={day} actions={actions} />
           <Backups leg={leg}>
             {(backup, number) => (
               <LegCard
@@ -270,7 +272,7 @@ export function LegCard({
           body={
             isBackup
               ? '這個備案的訂票資料會一起刪除，原本的這一段不受影響。'
-              : '這一段的訂票資料和它的備案會一起刪除，連結的打包清單不受影響。'
+              : `這一段的訂票資料和它的備案會一起刪除，連結的打包清單不受影響。${mealsAfterDelete(leg, day)}`
           }
           confirmLabel="刪除"
           onConfirm={() => {
@@ -349,8 +351,7 @@ export function AddLeg({
   const [type, setType] = useState('')
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
-  const [departs, setDeparts] = useState(starting.departs)
-  const [arrives, setArrives] = useState(starting.arrives)
+  const [times, setTimes] = useState(starting)
   const [values, setValues] = useState({})
   const [flags, setFlags] = useState({})
   const [problem, setProblem] = useState(null)
@@ -372,8 +373,7 @@ export function AddLeg({
       setFrom(startFrom.from_place)
       setTo(startFrom.to_place)
     }
-    setDeparts(starting.departs)
-    setArrives(starting.arrives)
+    setTimes(starting)
     setOpen(true)
   }
 
@@ -384,7 +384,7 @@ export function AddLeg({
 
   const submit = async () => {
     if (!ready) return
-    const unfinished = timesProblem(departs, arrives)
+    const unfinished = timesProblem(times)
     if (unfinished) {
       setProblem(unfinished)
       return
@@ -393,8 +393,7 @@ export function AddLeg({
       transport_type: type,
       from_place: from.trim(),
       to_place: to.trim(),
-      departs_at: timePayload(departs),
-      arrives_at: timePayload(arrives),
+      ...timesPayload(times),
     }
     for (const field of fieldsFor(type)) {
       const text = (values[field] ?? '').trim()
@@ -449,13 +448,7 @@ export function AddLeg({
             />
           </div>
           <div className="mt-2">
-            <TimesInputs
-              day={day}
-              departs={departs}
-              arrives={arrives}
-              onDeparts={setDeparts}
-              onArrives={setArrives}
-            />
+            <TimesInputs day={day} times={times} onChange={setTimes} />
           </div>
           {fieldsFor(type).length > 0 && (
             <div className="mt-2 flex flex-wrap items-center gap-2">

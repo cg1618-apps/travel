@@ -523,7 +523,7 @@ def test_a_multi_day_tab_has_a_block_per_day(seeded, fake, sheets):
     rows = fake.tab("行程 · 多日").values()
     first, second = rows.index(["Day 1 · 2026-12-20"]), rows.index(["Day 2 · 2026-12-21", "上野"])
     assert rows[first + 1] == ["備註", "早起"]
-    assert rows[first + 2][-4:] == ["同行", "房型", "房號", "內容"]
+    assert rows[first + 2][-5:] == ["同行", "房型", "房號", "內容", "用餐地點"]
     museum, zoo, hotel = rows[first + 3:first + 6]
     assert (museum[0], museum[4], museum[17]) == ("博物館", "景點", "小明")
     assert museum[15] == "門票 https://example.invalid/e1 https://example.invalid/e2"
@@ -534,6 +534,37 @@ def test_a_multi_day_tab_has_a_block_per_day(seeded, fake, sheets):
     assert rows[second + 3][:2] == ["上野", "成田"]
     ramen = rows[second + 4]
     assert (ramen[0], ramen[4], ramen[20]) == ("一蘭", "用餐", "味噌拉麵")
+
+
+def add_a_meal_older_than_its_entry(db):
+    """Attached to an entry with a higher id, which only a deferred foreign key
+    lets a restore insert, in id order, before that entry."""
+    plan = db.query(Trip).filter_by(name="多日").one()
+    ramen = db.query(TripLeg).filter_by(place="一蘭").one()
+    flight = TripLeg(trip_id=plan.id, day_id=ramen.day_id, position=9, from_place="成田",
+                     to_place="桃園", departs_at=datetime(2026, 12, 21, 9, 0, tzinfo=TPE),
+                     arrives_at=datetime(2026, 12, 21, 13, 0, tzinfo=TPE), departs_utc_offset=540)
+    db.add(flight)
+    db.flush()
+    assert ramen.id < flight.id
+    ramen.day_id = ramen.position = None
+    ramen.attached_to_id, ramen.meal_type, ramen.location = flight.id, "lunch", "機上"
+    ramen.flexible_time = True
+    plan.usage = Usage.IN_USE
+    db.commit()
+
+
+def test_an_attached_meal_restores_and_reads_under_its_entry(seeded, fake, sheets):
+    add_a_meal_older_than_its_entry(seeded)
+    before = snapshot(seeded)
+    run_backup(seeded, sheets, now=NOW)
+    rows = fake.tab("行程 · 多日").values()
+    index = next(i for i, row in enumerate(rows) if row and row[0] == "成田")
+    flight, meal = rows[index], rows[index + 1]
+    assert flight[2:4] == ["2026-12-21 10:00 (UTC+9)", "2026-12-21 13:00"]
+    assert (meal[0], meal[2], meal[4], meal[21]) == ("附加：一蘭", "彈性時間", "用餐 · 午餐", "機上")
+    run_restore(seeded, sheets, replace=True)
+    assert snapshot(seeded) == before
 
 
 def test_the_transport_tab_marks_irregular_departures(seeded, fake, sheets):

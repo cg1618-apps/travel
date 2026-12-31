@@ -47,7 +47,7 @@ const leg = (id, fields = {}) => ({
   has_paid: true,
   has_collected: true,
   has_booking_code: true,
-  backups: [],
+  backups: [], meals: [],
   ...fields,
 })
 
@@ -310,7 +310,7 @@ describe('the dates of an entry', () => {
     await press(buttonNamed(container, '一起移'))
     expect(field('抵達日期').value).toBe('2026-10-09')
     await press(buttonNamed(container, '儲存'))
-    expect(patches(fetchStub)[0][1]).toEqual({
+    expect(patches(fetchStub)[0][1]).toMatchObject({
       departs_at: '2026-10-08T09:30:00+08:00', arrives_at: '2026-10-09T09:00:00+08:00',
     })
   })
@@ -361,4 +361,21 @@ it('lists 去程 and 回程 in 目錄, by title when there is one', async () => 
   container.querySelector('section[aria-label="回程"]').scrollIntoView = scrolled
   await press(rows[1])
   expect(scrolled).toHaveBeenCalled()
+})
+
+it('attaches a meal on a 單程 trip, with nowhere to detach it to, and says a delete takes it', async () => {
+  const meal = leg(9, {
+    entry_type: 'meal', place: '鐵路便當', attached_to_id: 1, from_place: null, to_place: null,
+    transport_type: null, departs_at: null, arrives_at: null,
+  })
+  await render(tripWith([leg(1, { meals: [meal] })]))
+  const box = container.querySelector('section[aria-label="附加用餐"]')
+  expect(box.textContent).toContain('鐵路便當')
+  expect(box.textContent).toContain('+ 附加用餐')
+  await chooseMenuOpen(box)
+  expect(menuLabels()).toEqual(['刪除這個用餐'])
+  await chooseMenuOpen(box) // closes it again
+  await chooseFromMenu(box.parentElement, '刪除這段')
+  expect(document.querySelector('[role="dialog"], [role="alertdialog"], dialog').textContent)
+    .toContain('附加的用餐也會一起刪除。')
 })

@@ -35,9 +35,11 @@ times, so Enter or blur asks first, saying by how many days.
 
 ## Times
 
+彈性時間 takes the place of both times, and each has a UTC offset, as on any trip.
 The day gives the date, so an entry's start is a clock time, and its end is a
-clock time and a day: 當天, 隔天, or a date up to two weeks on
-(`components/trip/Times.jsx`). They are called 出發 / 抵達 on 交通, 開始 / 結束 on
+clock time and a day: 當天, 隔天, or a date up to two weeks on, with 前一天 when
+the two offsets differ (`components/trip/Times.jsx`). The start of an attached
+meal has a day too. They are called 出發 / 抵達 on 交通, 開始 / 結束 on
 景點 and 用餐, and 入住 / 退房 on 住宿. Read back they leave the date out:
 `18:00 – 隔天 11:00` (`formatDayTimes`); only 交通 adds how long it takes.
 
@@ -46,19 +48,31 @@ given, so the editor opens it empty.
 
 ## 景點, 用餐 and 住宿 cards
 
-A 地點, which cannot be emptied, then the times and the fields:
+A 地點, or on 用餐 a 標題, which cannot be emptied, then the times and the fields:
 
 | Kind | Fields |
 | --- | --- |
-| 景點, 用餐 | 同行, 內容, 備註, 連結 |
+| 景點 | 內容, 同行, 備註, 連結 |
+| 用餐 | 類型 (早餐, 午餐, 下午茶, 晚餐, 消夜, 點心, 其他), 地點, 內容, 同行, 備註, 連結 |
 | 住宿 | 訂房代碼 (tap to copy), 房型, 房號, 同行, 價錢, 備註, 連結 |
 
-None has ticks. Their 備案 are the same kind as the entry, and an entry's
+None has ticks. The forms that add one leave 同行 to the card. Their 備案 are the same kind as the entry, and an entry's
 備案 form opens with its start and end.
+
+## Attached meals
+
+A 交通, 景點 or 住宿 card on any trip ends with the meals attached to it, each its
+own card, and **+ 附加用餐** (`AttachedMeals`). They move with it.
+
+On a 多日 trip a meal's ⋯ has 附加到其他項目, a select of the day's other entries
+and of a sleep the day still covers (`attachTargets`), and an attached meal's has
+取消附加. On 單程 and 來回 a meal exists only attached. Deleting an entry says what
+happens to its meals: they stay in the day on a 多日 trip and are deleted on any
+other.
 
 ## The index, the dashboard and the calendar
 
-A 多日 card on `/trips` has a line per day: `Day 1 09/24 · 抵達 · 6 項`
+A 多日 card on `/trips` has a line per day: `Day 1 09/24 · 抵達`
 (`daySummary`). + 新增行程 asks for 單程 / 來回 / 多日, and for 多日 a 出發日期 and
 the number of days, 1 to 60. A copy keeps its template's shape.
 

@@ -56,7 +56,11 @@ export function onDashboard(rows, startOf = rowStart) {
 export function legsByList(trips) {
   const map = new Map()
   for (const trip of trips) {
-    for (const leg of trip.legs) if (leg.packing_list_id) map.set(leg.packing_list_id, leg)
+    for (const entry of trip.legs) {
+      for (const leg of [entry, ...(entry.meals ?? [])]) {
+        if (leg.packing_list_id) map.set(leg.packing_list_id, leg)
+      }
+    }
   }
   return map
 }
