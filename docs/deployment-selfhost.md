@@ -1,6 +1,6 @@
 # Deployment, and getting back from a bad one
 
-Last verified: 2026-11-19
+Last verified: 2026-12-31
 
 **What this is for.** What a release of `travel` does to the box, and what your
 options are when one fails. `bin/rollback` names this page when it freezes, so
@@ -80,6 +80,8 @@ it **drops what it created and everything in it**. In chain order:
 | `t3ransport03` | Each route's `group_name` — every route group is lost; the routes keep their order. |
 | `n1otes000001` | `note` and `note_link` — every 筆記 and every link on one. |
 | `t7rip0000007` | Every spot and sleep with its backups, and every day with its title, remark and order. A multi-day trip becomes one-way with only its transport, which keeps its times. One-way and round trips are unchanged. |
+| `t8rip0000008` | Every meal with its backups, every 內容, and every link of a list, a trip and an entry. |
+| `t9rip0000009` | Every meal's 類型 and 地點, every 彈性時間 and every UTC offset; times keep their moment. A meal attached on a multi-day trip goes to the end of its entry's day; one attached on any other trip is deleted. |
 
 So for a release that carried any of them:
 

@@ -1,6 +1,6 @@
 # API
 
-Last verified: 2026-11-04
+Last verified: 2026-12-31
 
 **What this is for.** Every HTTP endpoint this application serves. The
 authority is FastAPI's own route table — if a row here and the dump disagree,
@@ -355,9 +355,9 @@ addressed on its own afterwards.
 | `POST` | `/api/trips/bulk-delete` | none | `204`. Body `{"ids": [..]}`. All or nothing: an id naming no trip is a `404` and nothing is deleted. Legs go with each trip; a linked packing list is kept and unlinked. |
 | `GET` / `PATCH` / `DELETE` | `/api/trips/{id}` | none | `404` when missing; an `id` that is not an integer is a `422`, and that is what the retired `GET /api/trips/current` now answers. `PATCH` takes `name`, `notes`, `archive_note`, `done`, `ticket_status`, `shape`, `start_date`, `outbound_title`, `outbound_notes`, `return_title`, `return_notes`, `links`, `kind`, `usage`, `evict_confirmed` and `shape_confirmed`, with the same kind moves and refusals as a packing list; `usage: past` into a full 自動保存 is a `409` naming the trip that would go (`Auto-save already holds 10 trips. …`). `done: true` on a trip that is not ready, and days that cannot be made, are `422`s, and a `shape` that would delete something is a `409` (below). Deleting takes the legs with it. |
 | `POST` | `/api/trips/{trip_id}/legs` | none | `201`. `from_place` and `to_place` are required, or `place` on any other kind; everything else is optional. |
-| `PATCH` / `DELETE` | `/api/trip-legs/{id}` | none | `404` when missing. The same for an entry and a backup. Deleting an entry takes its backups with it. |
+| `PATCH` / `DELETE` | `/api/trip-legs/{id}` | none | `404` when missing. The same for an entry and a backup. Deleting an entry takes its backups with it, and its attached meals unless the trip is multi-day, where they become entries of the day. |
 | `POST` | `/api/trip-legs/{id}/backups` | none | `201` with the new 備案 of that entry. The same body and refusals as creating a leg, except that a `packing_list_id` is a `422` (`A backup cannot link a packing list.`), a `section` is stored as null, and a backup cannot have backups (`422`, `A backup cannot have backups of its own.`). `404` for an unknown entry. Never touches `done`. |
-| `POST` | `/api/trip-legs/{id}/promote` | none | `200` with the entry, as a leg in `legs` reads. No body. The backup `{id}` and its entry swap everything but `id`, `trip_id`, `backup_of_id`, `section`, `day_id`, `position`, `packing_list_id` and the timestamps, links included, so the entry's id does not change. `422` on a leg that is not a backup (`Only a backup can become the main entry.`), `404` when missing. Clears `done` if the trip is no longer ready. |
+| `POST` | `/api/trip-legs/{id}/promote` | none | `200` with the entry, as a leg in `legs` reads. No body. The backup `{id}` and its entry swap everything but `id`, `trip_id`, `backup_of_id`, `section`, `day_id`, `position`, `attached_to_id`, `packing_list_id`, its `meals` and the timestamps, links included, so the entry's id does not change. `422` on a leg that is not a backup (`Only a backup can become the main entry.`), `404` when missing. Clears `done` if the trip is no longer ready. |
 
 ### A trip
 
@@ -373,7 +373,7 @@ addressed on its own afterwards.
 | `days` | `[{"id", "position", "date", "title", "notes"}]` | In order; empty unless the trip is multi-day. |
 | `outbound_title`, `outbound_notes`, `return_title`, `return_notes` | string or `null` | 去程's and 回程's title and remark. |
 | `links` | `[{"url", "title"}]` | 連結, in order. |
-| `legs` | array | The legs, below, by `departs_at` with untimed ones last, then `id`. Backups are not among them; each is under its entry's `backups`. |
+| `legs` | array | The legs, below, by `departs_at` with untimed ones last, then `id`. Backups and attached meals are not among them; each is under its entry's `backups` or `meals`. |
 
 `ticket_status`, `shape`, `start_date` and `links` refuse `null` on a `PATCH`.
 
@@ -384,12 +384,17 @@ addressed on its own afterwards.
 | `id`, `trip_id` | integer | |
 | `from_place`, `to_place` | string | Required, non-empty. |
 | `departs_at`, `arrives_at` | ISO 8601 with offset, or `null` | Both optional. |
+| `departs_utc_offset`, `arrives_utc_offset` | integer from -720 to 840, or `null` | Minutes: the clock the time is shown on. `null` is UTC+8. The offset inside `departs_at` only fixes the moment and is not kept. |
+| `flexible_time` | boolean | 彈性時間. `true` with a time is a `422`; a `PATCH` giving a time clears it. |
+| `attached_to_id` | integer or `null` | The entry a meal is attached to. On create with no `day_id` or `after_id`. A `PATCH` naming an entry of the same trip attaches a meal; `null` detaches it, a `422` off a multi-day trip. |
+| `meal_type`, `location` | string or `null` | 類型 (`breakfast`, `lunch`, `afternoon_tea`, `dinner`, `late_night`, `snack`, `other`) and 地點 of a meal. |
+| `meals` | array | Read-only: the meals attached to this entry, each a leg with its own `backups`. |
 | `transport_type` | one of `hsr`, `train`, `metro`, `bus`, `coach`, `car`, `bike`, `walk`, `flight`, `ship`, `other` | Default `other`. |
 | `direction` | string or `null` | 方向. |
 | `ride_type` | one of `hail`, `own_car`, `car_rental`, `own_bike`, `youbike`, `moovo`, `bike_rental`, or `null` | Only the entry's type's values are accepted when sent. |
 | `section` | `"outbound"` \| `"return"` \| `null` | Stored null on a one-way trip; `outbound` on a round trip unless `return` is sent. |
 | `entry_type` | `"transport"` \| `"spot"` \| `"meal"` \| `"lodging"` | `transport` when left out. Fixed: a `PATCH` naming another is a `422`. |
-| `day_id`, `position` | integer \| `null` | The day it is on and its place there; null off a multi-day trip and on a backup. `position` is read-only. |
+| `day_id`, `position` | integer \| `null` | The day it is on and its place there; null off a multi-day trip, on a backup and on an attached meal. `position` is read-only. |
 | `place`, `companions` | string \| `null` | Any kind but transport; `place` is required on one. |
 | `content` | string \| `null` | 內容, on a spot or a meal. |
 | `links` | `[{"url", "title"}]` | 連結, in order. On a write, the whole list; a blank `url` is a `422`. |

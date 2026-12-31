@@ -230,20 +230,7 @@ export function Grid({
   return (
     <>
       <div className="mb-2 flex flex-wrap items-center gap-2 px-4">
-        <button
-          type="button"
-          onClick={() => setOrderingGroups(true)}
-          disabled={allGroups.length < 2}
-          className={`${smallButton} disabled:opacity-40`}
-          style={{ minHeight: 36 }}
-        >
-          排序類別
-        </button>
         <StatusScope filters={filters} onChange={setFilters} />
-        <TimingChips
-          selected={filters.timing ?? []}
-          onToggle={(timing) => toggleFilter('timing', timing)}
-        />
         {filtering && (
           <>
             <span className="text-sm text-text-muted">
@@ -259,45 +246,63 @@ export function Grid({
             </button>
           </>
         )}
-        <button
-          type="button"
-          onClick={() => (selecting ? leaveSelecting() : setSelecting(true))}
-          disabled={!selecting && items.length === 0}
-          className={`${smallButton} disabled:opacity-40`}
-          style={{ minHeight: 36 }}
-        >
-          {selecting ? '完成' : '刪除模式'}
-        </button>
-        {selecting && (
-          <>
-            <label className="flex items-center gap-1 text-sm text-text-muted">
-              <input
-                type="checkbox"
-                className="size-4"
-                aria-label="全選"
-                checked={shown.length > 0 && chosen.length === shown.length}
-                onChange={(event) =>
-                  setSelected(new Set(event.target.checked ? shown.map((item) => item.id) : []))
-                }
-              />
-              全選
-            </label>
-            <button
-              type="button"
-              onClick={() => setConfirmingDelete(true)}
-              disabled={chosen.length === 0 || deleting}
-              className="rounded-md border border-danger px-3 text-sm text-danger disabled:opacity-40"
-              style={{ minHeight: 36 }}
-            >
-              刪除所選（{chosen.length}）
-            </button>
-            {deleteFailed && (
-              <p role="alert" className="m-0 w-full text-sm text-danger">
-                無法刪除，請再試一次。
-              </p>
-            )}
-          </>
-        )}
+        {/* At the right edge, under the page's 重設狀態. */}
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={() => setOrderingGroups(true)}
+            disabled={allGroups.length < 2}
+            className={`${smallButton} disabled:opacity-40`}
+            style={{ minHeight: 36 }}
+          >
+            排序類別
+          </button>
+          {selecting && (
+            <>
+              <label className="flex items-center gap-1 text-sm text-text-muted">
+                <input
+                  type="checkbox"
+                  className="size-4"
+                  aria-label="全選"
+                  checked={shown.length > 0 && chosen.length === shown.length}
+                  onChange={(event) =>
+                    setSelected(new Set(event.target.checked ? shown.map((item) => item.id) : []))
+                  }
+                />
+                全選
+              </label>
+              <button
+                type="button"
+                onClick={() => setConfirmingDelete(true)}
+                disabled={chosen.length === 0 || deleting}
+                className="rounded-md border border-danger px-3 text-sm text-danger disabled:opacity-40"
+                style={{ minHeight: 36 }}
+              >
+                刪除所選（{chosen.length}）
+              </button>
+              {deleteFailed && (
+                <p role="alert" className="m-0 w-full text-sm text-danger">
+                  無法刪除，請再試一次。
+                </p>
+              )}
+            </>
+          )}
+          <button
+            type="button"
+            onClick={() => (selecting ? leaveSelecting() : setSelecting(true))}
+            disabled={!selecting && items.length === 0}
+            className={`${smallButton} disabled:opacity-40`}
+            style={{ minHeight: 36 }}
+          >
+            {selecting ? '完成' : '多選刪除品項'}
+          </button>
+        </div>
+      </div>
+      <div className="mb-2 px-4">
+        <TimingChips
+          selected={filters.timing ?? []}
+          onToggle={(timing) => toggleFilter('timing', timing)}
+        />
       </div>
 
       <div className={SCROLLER}>

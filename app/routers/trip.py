@@ -5,7 +5,9 @@ live in `app.services.domain.auto_save`; this router only translates its
 refusals into 422 and 409.
 """
 
+from dataclasses import dataclass
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy import select
@@ -32,6 +34,7 @@ from app.schemas.trip import (
     WholeOrder,
     arrival_refusal,
     fill_arrival,
+    flexible_refusal,
 )
 from app.services.domain.auto_save import (
     AUTO_SAVE_LIMIT,
@@ -64,6 +67,7 @@ from app.services.domain.trip_days import (
     DayRefused,
     arrange_days,
     check_day_count,
+    detach,
     entries_of,
     in_time_order,
     move_start,
@@ -95,6 +99,11 @@ ENTRY_TYPE_FIXED = "An entry's entry_type cannot change."
 AFTER_NOT_ON_DAY = "after_id must be an entry on the same day."
 AFTER_NOT_ON_TRIP = "after_id must be a day of this trip."
 OUT_OF_TIME_ORDER = "The order puts timed entries out of time order."
+ONLY_A_MEAL_ATTACHES = "Only a meal can be attached to another entry."
+ATTACH_TARGET = "attached_to_id must be a transport, spot or sleep of the same trip."
+ATTACHED_WITH_A_DAY = "An attached meal is on its entry's day and has no day_id or after_id."
+NOWHERE_TO_DETACH = "Only a multi-day trip has a day for a meal of its own."
+TIME_FIELDS = ("departs_at", "arrives_at", "departs_utc_offset", "arrives_utc_offset")
 SECTION_TEXTS = ("outbound_title", "outbound_notes", "return_title", "return_notes")
 
 
@@ -106,6 +115,11 @@ def _trips_query():
         legs.selectinload(TripLeg.packing_list),
         legs.selectinload(TripLeg.links),
         legs.selectinload(TripLeg.backups).selectinload(TripLeg.links),
+        legs.selectinload(TripLeg.meals).options(
+            selectinload(TripLeg.packing_list),
+            selectinload(TripLeg.links),
+            selectinload(TripLeg.backups).selectinload(TripLeg.links),
+        ),
     )
 
 
@@ -140,6 +154,21 @@ def _day_of(trip: Trip, day_id: int | None) -> TripDay | None:
         if day.id == day_id:
             return day
     raise _unprocessable(DAY_NOT_ON_TRIP)
+
+
+def _entry_to_attach_to(db: Session, trip_id: int, entry_type: str, attached_to_id: int) -> TripLeg:
+    """The entry a meal goes in. One level: a meal or a backup holds none."""
+    if entry_type != EntryType.MEAL:
+        raise _unprocessable(ONLY_A_MEAL_ATTACHES)
+    entry = db.get(TripLeg, attached_to_id)
+    if (
+        entry is None
+        or entry.trip_id != trip_id
+        or entry.entry_type == EntryType.MEAL
+        or entry.backup_of_id is not None
+    ):
+        raise _unprocessable(ATTACH_TARGET)
+    return entry
 
 
 def _index_after(rows: list, after_id: int | None, refusal: str) -> int | None:
@@ -428,21 +457,31 @@ def order_entries(day_id: int, payload: WholeOrder, db: Session = Depends(get_db
 @router.post("/api/trips/{trip_id}/legs", response_model=TripLegResponse, status_code=201)
 def create_leg(trip_id: int, payload: TripLegCreate, db: Session = Depends(get_db)):
     trip = _get_trip(db, trip_id)
-    day = _day_of(trip, payload.day_id)
     index = None
-    if day is None:
+    attached = payload.attached_to_id is not None
+    if attached:
+        if payload.day_id is not None or payload.after_id is not None:
+            raise _unprocessable(ATTACHED_WITH_A_DAY)
+        entry = _entry_to_attach_to(db, trip_id, payload.entry_type, payload.attached_to_id)
+        refusal = entry.day and time_refusal(entry.day, payload, attached=True)
+        if refusal:
+            raise _unprocessable(refusal)
+    day = None if attached else _day_of(trip, payload.day_id)
+    if attached:
+        pass  # Judged above: it goes inside its entry, not in a day.
+    elif day is None:
         if payload.entry_type != EntryType.TRANSPORT:
             raise _unprocessable(NO_DAYS)
         if payload.after_id is not None:
             raise _unprocessable(AFTER_NOT_ON_DAY)
     else:
-        refusal = time_refusal(day, payload.departs_at, payload.arrives_at)
+        refusal = time_refusal(day, payload)
         if refusal:
             raise _unprocessable(refusal)
         index = _index_after(entries_of(trip, day), payload.after_id, AFTER_NOT_ON_DAY)
     _check_link(db, payload.packing_list_id)
     fields = payload.model_dump(exclude={"after_id"})
-    fields["section"] = section_in(trip.shape, payload.section)
+    fields["section"] = None if attached else section_in(trip.shape, payload.section)
     fields["links"] = link_rows(TripLegLink, fields["links"])
     leg = TripLeg(trip_id=trip_id, **fields)
     if day is not None:
@@ -468,8 +507,10 @@ def create_backup(leg_id: int, payload: TripLegCreate, db: Session = Depends(get
         raise _unprocessable(BACKUP_OF_ANOTHER_TYPE)
     if payload.day_id is not None or payload.after_id is not None:
         raise _unprocessable(BACKUP_WITH_A_DAY)
-    if leg.day is not None:
-        refusal = time_refusal(leg.day, payload.departs_at, payload.arrives_at)
+    if payload.attached_to_id is not None:
+        raise _unprocessable(ATTACH_TARGET)
+    if leg.on_day is not None:
+        refusal = time_refusal(leg.on_day, payload, attached=leg.attached_to_id is not None)
         if refusal:
             raise _unprocessable(refusal)
     # A backup has no section of its own, whatever was sent, as a one-way
@@ -517,11 +558,17 @@ def _leg_refusals(leg: TripLeg, changes: dict) -> list[str]:
         refusals.append(BACKUP_WITH_A_LIST)
     departs = changes.get("departs_at", leg.departs_at)
     arrives = changes.get("arrives_at", leg.arrives_at)
+    if changes.get("departs_at") is not None or changes.get("arrives_at") is not None:
+        changes.setdefault("flexible_time", False)
+    flexible = flexible_refusal(changes.get("flexible_time", leg.flexible_time), departs, arrives)
+    if flexible:
+        refusals.append(flexible)
     if leg.entry_type != EntryType.TRANSPORT:
         return refusals + [r for r in [arrival_refusal(departs, arrives)] if r]
     filled = fill_arrival(departs, arrives)
     if filled is not arrives:
         changes["arrives_at"] = filled
+        changes["arrives_utc_offset"] = changes.get("departs_utc_offset", leg.departs_utc_offset)
     refusals += [r for r in [arrival_refusal(departs, filled)] if r]
 
     transport_type = changes.get("transport_type", leg.transport_type)
@@ -538,34 +585,80 @@ def _leg_refusals(leg: TripLeg, changes: dict) -> list[str]:
     return refusals
 
 
-def _move_to_day(db: Session, leg: TripLeg, changes: dict) -> tuple[TripDay | None, int | None]:
-    """Take `day_id` out of `changes` and move the entry's times to that day;
-    return the day the entry will be on and the place in it to ask for.
+@dataclass(frozen=True)
+class _Host:
+    """Where a PATCH leaves an entry: the day its times are judged against, and,
+    unless it is a backup or attached, the place in that day to ask for."""
 
-    The times move before the body's own are judged and set, so a body naming
-    both a day and a time means that time on that day.
+    day: TripDay | None
+    attached: bool = False
+    placed: bool = False
+    index: int | None = None
+
+
+def _move(db: Session, leg: TripLeg, changes: dict) -> _Host:
+    """Take `attached_to_id` and `day_id` out of `changes` and move the entry.
+
+    The entry moves before the body's own times are judged and set, so a body
+    naming both a day and a time means that time on that day. A meal keeps its
+    times when it is attached: they are when it is eaten, whatever it belongs to.
     """
     day_id = changes.pop("day_id", None)
+    attached_to_id = changes.pop("attached_to_id", leg.attached_to_id)
     if leg.backup_of_id is not None:
         if day_id is not None:
             raise _unprocessable(BACKUP_WITH_A_DAY)
-        return _get_leg(db, leg.backup_of_id).day, None
+        if attached_to_id is not None:
+            raise _unprocessable(ATTACH_TARGET)
+        entry = _get_leg(db, leg.backup_of_id)
+        return _Host(entry.on_day, attached=entry.attached_to_id is not None)
+    if attached_to_id is not None:
+        if day_id is not None:
+            raise _unprocessable(ATTACHED_WITH_A_DAY)
+        entry = _entry_to_attach_to(db, leg.trip_id, leg.entry_type, attached_to_id)
+        if leg.attached_to_id != attached_to_id:
+            refusal = entry.day and time_refusal(entry.day, leg, attached=True)
+            if refusal:
+                raise _unprocessable(refusal)
+            leg.attached_to = entry
+            leg.day_id = leg.position = leg.section = None
+        return _Host(entry.day, attached=True)
+    if leg.attached_to_id is not None:
+        if leg.trip.shape != TripShape.MULTI_DAY:
+            raise _unprocessable(NOWHERE_TO_DETACH)
+        detach(leg.trip, leg)
+        _reload_entries(db, leg.trip, leg)
     if day_id is None or day_id == leg.day_id:
-        current = entries_of(leg.trip, leg.day).index(leg) if leg.day is not None else None
-        return leg.day, current
+        if leg.day is None:
+            return _Host(None)
+        index = entries_of(leg.trip, leg.day).index(leg)
+        return _Host(leg.day, placed=True, index=index)
     day = _day_of(leg.trip, day_id)
     shift_entries([leg], (day.date - leg.day.date).days)
-    return day, None
+    return _Host(day, placed=True)
+
+
+def _reload_entries(db: Session, trip: Trip, meal: TripLeg) -> None:
+    """After a `detach`: the meal is one of the trip's own entries now."""
+    db.flush()
+    db.refresh(meal, ["attached_to", "day"])
+    db.refresh(trip, ["legs"])
 
 
 @router.patch("/api/trip-legs/{leg_id}", response_model=TripLegResponse)
 def update_leg(leg_id: int, payload: TripLegUpdate, db: Session = Depends(get_db)):
     leg = _get_leg(db, leg_id)
     changes = payload.model_dump(exclude_unset=True)
-    day, index = _move_to_day(db, leg, changes)
+    try:
+        host = _move(db, leg, changes)
+    except HTTPException:
+        db.rollback()
+        raise
     refusals = _leg_refusals(leg, changes)
-    if day is not None:
-        refusal = time_refusal(day, changes.get("departs_at"), changes.get("arrives_at"))
+    # Judged as the PATCH would leave them, and only when it touches them.
+    if host.day is not None and any(name in changes for name in TIME_FIELDS):
+        times = SimpleNamespace(**{n: changes.get(n, getattr(leg, n)) for n in TIME_FIELDS})
+        refusal = time_refusal(host.day, times, attached=host.attached)
         if refusal:
             refusals.append(refusal)
     if refusals:
@@ -574,14 +667,16 @@ def update_leg(leg_id: int, payload: TripLegUpdate, db: Session = Depends(get_db
     _check_link(db, changes.get("packing_list_id"), excluding=leg.id)
     if "section" in changes:
         changes["section"] = (
-            None if leg.backup_of_id is not None else section_in(leg.trip.shape, changes["section"])
+            None
+            if leg.backup_of_id is not None or host.attached
+            else section_in(leg.trip.shape, changes["section"])
         )
     if "links" in changes:
         leg.links = link_rows(TripLegLink, changes.pop("links"))
     for field, value in changes.items():
         setattr(leg, field, value)
-    if day is not None and leg.backup_of_id is None:
-        put_in_day(leg.trip, day, leg, index)
+    if host.placed:
+        put_in_day(leg.trip, host.day, leg, host.index)
     remember_label(db, LabelKind.TICKET_TYPE, leg.ticket_type)
     settle_done(db, leg.trip)
     _commit(db)
@@ -591,6 +686,14 @@ def update_leg(leg_id: int, payload: TripLegUpdate, db: Session = Depends(get_db
 
 @router.delete("/api/trip-legs/{leg_id}", status_code=204)
 def delete_leg(leg_id: int, db: Session = Depends(get_db)):
-    db.delete(_get_leg(db, leg_id))
+    """Its backups go with it. Its meals get a day of their own on a multi-day
+    trip; no other has anywhere for them, so there they go too."""
+    leg = _get_leg(db, leg_id)
+    if leg.day is not None:
+        for meal in reversed(leg.meals[:]):
+            detach(leg.trip, meal)
+            _reload_entries(db, leg.trip, meal)
+        db.refresh(leg, ["meals"])
+    db.delete(leg)
     db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

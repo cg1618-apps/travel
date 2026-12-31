@@ -94,7 +94,7 @@ def _with_linked(lists: Sequence[PackingList], trips: Sequence[Trip]) -> list[Pa
     chosen = list(lists)
     seen = {row.id for row in chosen}
     for trip in trips:
-        for leg in trip.legs:
+        for leg in (row for entry in trip.legs for row in (entry, *entry.meals)):
             if leg.packing_list is not None and leg.packing_list.id not in seen:
                 seen.add(leg.packing_list.id)
                 chosen.append(leg.packing_list)

@@ -352,3 +352,44 @@ def test_the_meals_revision_keeps_every_entry_and_drops_only_the_meals(scratch_d
         places = conn.execute(text("SELECT place FROM trip_leg")).scalars().all()
     engine.dispose()
     assert places == ["museum"]
+
+
+def test_the_attached_meals_revision_gives_each_meal_a_day_back(scratch_database):
+    """Load-bearing seed: a meal attached on a multi-day trip, which the downgrade
+    has to put in its entry's day, and one on a one-way trip, which it has to delete."""
+    migrate(scratch_database, "upgrade", "t9rip0000009")
+    engine = create_engine(databases.server_url(scratch_database))
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "WITH t AS (INSERT INTO trip (name, usage, shape, start_date) "
+                "VALUES ('days', 'unused', 'multi_day', '2026-12-20') RETURNING id), "
+                "d AS (INSERT INTO trip_day (trip_id, position) SELECT id, 0 FROM t "
+                "RETURNING id, trip_id) "
+                "INSERT INTO trip_leg (trip_id, day_id, position, entry_type, place) "
+                "SELECT trip_id, id, 0, 'lodging', 'hotel' FROM d"
+            )
+        )
+        conn.execute(
+            text(
+                "WITH t AS (INSERT INTO trip (name, usage) VALUES ('one', 'unused') RETURNING id) "
+                "INSERT INTO trip_leg (trip_id, from_place, to_place, transport_type) "
+                "SELECT id, 'train', 'b', 'hsr' FROM t"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO trip_leg (trip_id, attached_to_id, entry_type, place, meal_type, "
+                "flexible_time) SELECT trip_id, id, 'meal', "
+                "CASE entry_type WHEN 'lodging' THEN 'breakfast' ELSE 'bento' END, 'other', true "
+                "FROM trip_leg"
+            )
+        )
+
+    migrate(scratch_database, "downgrade", previous("t9rip0000009"))
+    with engine.connect() as conn:
+        rows = conn.execute(
+            text("SELECT coalesce(place, from_place), position FROM trip_leg ORDER BY 1")
+        ).all()
+    engine.dispose()
+    assert [tuple(row) for row in rows] == [("breakfast", 1), ("hotel", 0), ("train", None)]

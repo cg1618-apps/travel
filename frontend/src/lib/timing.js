@@ -44,12 +44,22 @@ export function daysUntil(departureAt, today) {
   return Math.round((to - from) / DAY)
 }
 
-/** A list's 出發 column: 今天, 明天, `{n} 天後`, the date once past, — with none. */
+/** A list's 出發 column: 今天, 明天, `{n} 天後`, `{n} 天前` once past, — with none. */
 export function departureLabel(departureAt, today) {
   if (!departureAt) return '—'
   const days = daysUntil(departureAt, today)
   if (days === 0) return '今天'
   if (days === 1) return '明天'
-  if (days < 0) return departureAt
+  if (days < 0) return `${-days} 天前`
   return `${days} 天後`
+}
+
+export const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+
+/** A list's 日期 column: "12/31 Thu", with the year when it is not `today`'s, — with none. */
+export function dateLabel(date, today) {
+  if (!date) return '—'
+  const short = date.slice(5).replace('-', '/')
+  const year = date.slice(0, 4) === String(today).slice(0, 4) ? '' : `${date.slice(0, 4)}/`
+  return `${year}${short} ${WEEKDAYS[new Date(toUtcDay(date)).getUTCDay()]}`
 }

@@ -1,11 +1,13 @@
 /**
- * Leg times. Stored as instants; always shown and entered in Asia/Taipei,
- * whatever timezone the viewing device is in.
+ * Leg times. Stored as instants; shown and entered in the UTC offset each is
+ * written in, Taiwan's unless another was chosen, whatever timezone the viewing
+ * device is in.
  */
 
 import { entryName } from './entryTypes'
-import { DONE_LABEL, NOT_DONE_LABEL, TICKET_STATUS_LABELS } from './labels'
+import { DONE_LABEL, FLEXIBLE_LABEL, NOT_DONE_LABEL, TICKET_STATUS_LABELS } from './labels'
 import { untickedLabels } from './legTypes'
+import { WEEKDAYS, daysUntil, departureLabel } from './timing'
 
 export const TAIPEI = 'Asia/Taipei'
 
@@ -36,21 +38,47 @@ export function taipeiInputValue(iso) {
   return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`
 }
 
-/** Taiwan has no daylight saving, so the offset is always +08:00. */
-export function fromTaipeiInput(value) {
-  return `${value}:00+08:00`
+/** A UTC offset is minutes; null is Taiwan's, which keeps no daylight saving. */
+export const TAIPEI_OFFSET = 480
+const pad = (number) => String(number).padStart(2, '0')
+const offsetParts = (offset) => {
+  const minutes = Math.abs(offset ?? TAIPEI_OFFSET)
+  return { sign: (offset ?? TAIPEI_OFFSET) < 0 ? '-' : '+', h: Math.floor(minutes / 60), m: minutes % 60 }
 }
 
-function taipeiDay(iso) {
-  return taipeiInputValue(iso).slice(0, 10)
+/** "UTC+8", "UTC-3:30". */
+export function offsetLabel(offset) {
+  const { sign, h, m } = offsetParts(offset)
+  return `UTC${sign}${h}${m ? `:${pad(m)}` : ''}`
 }
 
-/** The arrival under a leg's departure: the clock alone when it is the same Taipei day. */
-export function formatArrival(departsAt, arrivesAt) {
-  if (!departsAt) return formatTaipei(arrivesAt)
-  return taipeiDay(departsAt) === taipeiDay(arrivesAt)
-    ? taipeiInputValue(arrivesAt).slice(11)
-    : formatTaipei(arrivesAt)
+/** " (UTC+9)" after a time that is not on Taiwan's clock, else nothing. */
+export const offsetNote = (offset) =>
+  (offset ?? TAIPEI_OFFSET) === TAIPEI_OFFSET ? '' : ` (${offsetLabel(offset)})`
+
+/** An instant as a clock at that offset shows it, `YYYY-MM-DDTHH:MM`, and back. */
+export const localValue = (iso, offset = null) =>
+  new Date(new Date(iso).getTime() + (offset ?? TAIPEI_OFFSET) * 60_000).toISOString().slice(0, 16)
+export function fromLocalValue(value, offset = null) {
+  const { sign, h, m } = offsetParts(offset)
+  return `${value}:00${sign}${pad(h)}:${pad(m)}`
+}
+
+const localDay = (iso, offset) => localValue(iso, offset).slice(0, 10)
+const weekdayOf = (day) => WEEKDAYS[new Date(`${day}T00:00:00Z`).getUTCDay()]
+
+/** "Thu 09/24 18:06" at the offset, with `note` naming it when it is not Taiwan's. */
+export function formatLocal(iso, offset = null, note = offsetNote(offset)) {
+  const [day, clock] = localValue(iso, offset).split('T')
+  return `${weekdayOf(day)} ${day.slice(5).replace('-', '/')} ${clock}${note}`
+}
+
+/** The arrival under a leg's departure: the clock alone when it is the same local day. */
+export function formatArrival(departsAt, arrivesAt, departsOffset = null, arrivesOffset = null) {
+  if (!departsAt || localDay(departsAt, departsOffset) !== localDay(arrivesAt, arrivesOffset)) {
+    return formatLocal(arrivesAt, arrivesOffset)
+  }
+  return `${localValue(arrivesAt, arrivesOffset).slice(11)}${offsetNote(arrivesOffset)}`
 }
 
 /**
@@ -59,18 +87,35 @@ export function formatArrival(departsAt, arrivesAt) {
  * is known or the two are the same instant, "– Thu 09/24 20:59" when only the
  * arrival is. Null when neither is set.
  */
-export function formatLegTimes({ departs_at: departs, arrives_at: arrives }) {
+export function formatLegTimes({
+  departs_at: departs,
+  arrives_at: arrives,
+  departs_utc_offset: from = null,
+  arrives_utc_offset: to = null,
+}) {
   if (!departs && !arrives) return null
-  if (!departs) return `– ${formatTaipei(arrives)}`
+  if (!departs) return `– ${formatLocal(arrives, to)}`
   if (!arrives || new Date(arrives).getTime() === new Date(departs).getTime()) {
-    return formatTaipei(departs)
+    return formatLocal(departs, from)
   }
-  return `${formatTaipei(departs)} – ${formatArrival(departs, arrives)} · ${formatDuration(departs, arrives)}`
+  // Both ends on one clock: its offset is named once, at the end.
+  const note = offsetNote(from) === offsetNote(to) ? '' : offsetNote(from)
+  return `${formatLocal(departs, from, note)} – ${formatArrival(departs, arrives, from, to)} · ${formatDuration(departs, arrives)}`
 }
 
 const ms = (iso) => new Date(iso).getTime()
-const legStart = (leg) => leg.departs_at ?? leg.arrives_at ?? null
 const legEnd = (leg) => leg.arrives_at ?? leg.departs_at ?? null
+
+/** Each leg's start and end as `{ at, day }`: the instant, and the day it is on
+ * where it happens. One time counts as both. */
+const departure = (leg) =>
+  leg.departs_at && { at: ms(leg.departs_at), day: localDay(leg.departs_at, leg.departs_utc_offset) }
+const arrival = (leg) =>
+  leg.arrives_at && { at: ms(leg.arrives_at), day: localDay(leg.arrives_at, leg.arrives_utc_offset) }
+/** The day of the earliest (`sign` 1) or the latest (-1) of them, or null. */
+const dayAt = (ends, sign) =>
+  ends.filter(Boolean).reduce((best, end) => (!best || sign * (end.at - best.at) < 0 ? end : best), null)
+    ?.day ?? null
 
 /** Earliest of the given instants, as ms; null when none is set. */
 function earliest(values) {
@@ -112,24 +157,44 @@ export function tripEnd(trip) {
   return isMultiDay(trip) ? Math.max(midnight(trip.days.at(-1).date) + DAY_MS, last ?? 0) : last
 }
 
-/** The first and last Taipei day a trip covers, `{ from, to }`, or null. */
+/** The first and last day a trip covers, where it is then, `{ from, to }`, or null. */
 export function tripSpan(trip) {
-  const first = earliest(trip.legs.map(legStart))
-  const last = latest(trip.legs.map(legEnd))
-  const day = (instant) => taipeiDay(new Date(instant).toISOString())
+  const first = dayAt(trip.legs.map((leg) => departure(leg) || arrival(leg)), 1)
+  const last = dayAt(trip.legs.map((leg) => arrival(leg) || departure(leg)), -1)
   if (isMultiDay(trip)) {
     const end = trip.days.at(-1).date
-    return { from: trip.start_date, to: last !== null && day(last) > end ? day(last) : end }
+    return { from: trip.start_date, to: last !== null && last > end ? last : end }
   }
-  return first === null ? null : { from: day(first), to: day(last) }
+  // A flight over the date line can land on the day before it left.
+  return first === null ? null : first <= last ? { from: first, to: last } : { from: last, to: first }
 }
 
-/** The Taipei day a copy moves from: Day 1, or the earliest departure's; null
+/** How many days a trip covers, both ends included; null with no dates. */
+export function tripLength(trip) {
+  const span = tripSpan(trip)
+  return span && daysUntil(span.to, span.from) + 1
+}
+
+/** Whether a trip is on, on `today` (`YYYY-MM-DD`). */
+export function isUnderWay(trip, today) {
+  const span = tripSpan(trip)
+  return span !== null && span.from <= today && today <= span.to
+}
+
+/** Beside a trip's dates: 今天 on its first day, 第 n 天 on a later one, 明天 or
+ * `{n} 天後` before it; null once over or with no dates. */
+export function tripCountdown(trip, today) {
+  const span = tripSpan(trip)
+  if (span === null || today > span.to) return null
+  if (today > span.from) return `第 ${daysUntil(today, span.from) + 1} 天`
+  return departureLabel(span.from, today)
+}
+
+/** The day a copy moves from: Day 1, or the earliest departure's; null
  * when there is neither. */
 export function copyStart(trip) {
   if (isMultiDay(trip)) return trip.start_date
-  const first = earliest(trip.legs.map((leg) => leg.departs_at))
-  return first === null ? null : taipeiDay(new Date(first).toISOString())
+  return dayAt(trip.legs.map(departure), 1)
 }
 
 /**
@@ -212,8 +277,9 @@ export function firstLine(text) {
  */
 export function legSummary(leg) {
   const parts = [`${leg.from_place} → ${leg.to_place}`]
-  if (leg.departs_at) parts.push(formatTaipei(leg.departs_at))
-  else if (leg.arrives_at) parts.push(`抵達 ${formatTaipei(leg.arrives_at)}`)
+  if (leg.flexible_time) parts.push(FLEXIBLE_LABEL)
+  else if (leg.departs_at) parts.push(formatLocal(leg.departs_at, leg.departs_utc_offset))
+  else if (leg.arrives_at) parts.push(`抵達 ${formatLocal(leg.arrives_at, leg.arrives_utc_offset)}`)
   const duration = formatDuration(leg.departs_at, leg.arrives_at)
   if (duration && duration !== '0m') parts.push(duration)
   if (leg.service?.trim()) parts.push(leg.service.trim())

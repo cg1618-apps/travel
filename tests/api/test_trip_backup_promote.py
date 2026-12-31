@@ -53,6 +53,8 @@ STAYS = {
     "packing_list_id",
     "packing_list_name",
     "backups",
+    "attached_to_id",
+    "meals",
 }
 
 

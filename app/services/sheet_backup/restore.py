@@ -110,6 +110,9 @@ def _restore(db: Session, client: SheetClient, *, replace: bool) -> RestoreResul
     for tab in RESTORE_TABS:
         if parsed[tab.name]:
             db.execute(insert(tab.table), parsed[tab.name])
+    # A deferred foreign key is otherwise judged at commit, which a dry run
+    # never reaches.
+    db.execute(text("SET CONSTRAINTS ALL IMMEDIATE"))
     for tab in RESTORE_TABS:
         _restart_sequence(db, tab.table)
     db.flush()

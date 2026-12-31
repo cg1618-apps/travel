@@ -45,6 +45,7 @@ function Progress({ items }) {
   return (
     <p className="m-0 text-sm text-text-muted">
       {parts.settled}
+      {parts.unpacked && <span className="text-warning">{parts.unpacked}</span>}
       {parts.unchecked && <span className="text-warning">{parts.unchecked}</span>}
       {parts.ready && <span className="text-success">{parts.ready}</span>}
     </p>

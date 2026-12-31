@@ -1,5 +1,5 @@
 /**
- * The sheet's 刪除模式, rendered for real: what gets selected, what the confirm
+ * The sheet's 多選刪除品項, rendered for real: what gets selected, what the confirm
  * names, and what is handed on to delete.
  */
 
@@ -69,14 +69,14 @@ const buttonNamed = (text, scope = document) =>
   [...scope.querySelectorAll('button')].find((button) => button.textContent.trim().startsWith(text))
 const press = (element) => act(async () => element.click())
 const checkbox = (name) => container.querySelector(`input[aria-label*="${name}"][type="checkbox"]`)
-const enterMode = () => press(buttonNamed('刪除模式'))
+const enterMode = () => press(buttonNamed('多選刪除品項'))
 
 afterEach(() => {
   act(() => root.unmount())
   container.remove()
 })
 
-describe('刪除模式', () => {
+describe('多選刪除品項', () => {
   it('shows no checkboxes until it is entered', async () => {
     render()
     expect(checkbox('襯衫')).toBeNull()

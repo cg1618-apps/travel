@@ -6,9 +6,12 @@ from typing import Literal
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from app.constants import (
+    MAX_UTC_OFFSET,
+    MIN_UTC_OFFSET,
     EntryType,
     Kind,
     Leg,
+    MealType,
     RideType,
     TicketStatus,
     TransportType,
@@ -21,6 +24,7 @@ from app.services.domain.leg_types import FLAGS, default_flags, flag_refusals, r
 from app.services.domain.trip_days import MAX_DAYS
 
 ARRIVAL_BEFORE_DEPARTURE = "arrives_at must not be before departs_at"
+FLEXIBLE_WITH_A_TIME = "An entry with flexible_time has no departs_at or arrives_at."
 
 
 def fill_arrival(departs: datetime | None, arrives: datetime | None) -> datetime | None:
@@ -34,6 +38,12 @@ def arrival_refusal(departs: datetime | None, arrives: datetime | None) -> str |
     return None
 
 
+def flexible_refusal(flexible: bool, departs: datetime | None, arrives: datetime | None) -> str | None:
+    if flexible and (departs is not None or arrives is not None):
+        return FLEXIBLE_WITH_A_TIME
+    return None
+
+
 class TripLegFields(BaseModel):
     """What a leg holds besides its switches, shared by create and response."""
 
@@ -42,15 +52,25 @@ class TripLegFields(BaseModel):
     from_place: str | None = Field(default=None, min_length=1)
     to_place: str | None = Field(default=None, min_length=1)
     place: str | None = Field(default=None, min_length=1)
+    #: A meal's 地點 and 類型; its 標題 is `place`.
+    location: str | None = None
+    meal_type: MealType | None = None
     #: 內容, on a spot or a meal.
     content: str | None = None
     companions: str | None = None
     room_type: str | None = None
     room_number: str | None = None
-    #: Set on every entry of a multi-day trip, and on no other.
+    #: Set on every entry of a multi-day trip but an attached meal, and on no other.
     day_id: int | None = None
+    #: On a meal: the transport, spot or sleep of the same trip it is part of.
+    attached_to_id: int | None = None
     departs_at: AwareDatetime | None = None
     arrives_at: AwareDatetime | None = None
+    #: Minutes from UTC each time is written in; null is Taiwan's +480.
+    departs_utc_offset: int | None = Field(default=None, ge=MIN_UTC_OFFSET, le=MAX_UTC_OFFSET)
+    arrives_utc_offset: int | None = Field(default=None, ge=MIN_UTC_OFFSET, le=MAX_UTC_OFFSET)
+    #: 彈性時間. Never with a time.
+    flexible_time: bool = False
     #: `other` when left out of a transport entry; null on any other.
     transport_type: TransportType | None = None
     direction: str | None = None
@@ -89,13 +109,17 @@ class TripLegCreate(TripLegFields):
     def _times_and_type(self):
         transport = self.entry_type == EntryType.TRANSPORT
         if transport:
+            if self.arrives_at is None:
+                self.arrives_utc_offset = self.departs_utc_offset
             self.arrives_at = fill_arrival(self.departs_at, self.arrives_at)
             self.transport_type = self.transport_type or TransportType.OTHER
         values = self.model_dump()
         refusals = missing_fields(self.entry_type, values) + field_refusals(self.entry_type, values)
         if refusals:
             raise ValueError(" ".join(refusals))
-        refusal = arrival_refusal(self.departs_at, self.arrives_at)
+        refusal = arrival_refusal(self.departs_at, self.arrives_at) or flexible_refusal(
+            self.flexible_time, self.departs_at, self.arrives_at
+        )
         if refusal:
             raise ValueError(refusal)
         if not transport:
@@ -127,6 +151,7 @@ class TripLegUpdate(NonNullableUpdate):
         "to_place",
         "place",
         "transport_type",
+        "flexible_time",
         "booked",
         "paid",
         "collected",
@@ -138,15 +163,23 @@ class TripLegUpdate(NonNullableUpdate):
     entry_type: EntryType | None = None
     #: Moves the entry to another day of its trip, its times with it.
     day_id: int | None = None
+    #: Attaches a meal, its times unmoved; null gives it back a day of its own.
+    attached_to_id: int | None = None
     from_place: str | None = Field(default=None, min_length=1)
     to_place: str | None = Field(default=None, min_length=1)
     place: str | None = Field(default=None, min_length=1)
+    location: str | None = None
+    meal_type: MealType | None = None
     content: str | None = None
     companions: str | None = None
     room_type: str | None = None
     room_number: str | None = None
     departs_at: AwareDatetime | None = None
     arrives_at: AwareDatetime | None = None
+    departs_utc_offset: int | None = Field(default=None, ge=MIN_UTC_OFFSET, le=MAX_UTC_OFFSET)
+    arrives_utc_offset: int | None = Field(default=None, ge=MIN_UTC_OFFSET, le=MAX_UTC_OFFSET)
+    #: Setting a time clears it, unless it is sent too.
+    flexible_time: bool | None = None
     transport_type: TransportType | None = None
     direction: str | None = None
     ride_type: RideType | None = None
@@ -187,10 +220,17 @@ class TripBackupResponse(TripLegFields):
     has_booking_code: bool
 
 
-class TripLegResponse(TripBackupResponse):
+class TripMealResponse(TripBackupResponse):
+    """A meal attached to an entry: an entry with no meals of its own."""
+
     packing_list_name: str | None = None
     #: In departure order, undated last. Never counted in `Trip.ready`.
     backups: list[TripBackupResponse] = []
+
+
+class TripLegResponse(TripMealResponse):
+    #: The meals attached to it, in departure order, undated last.
+    meals: list[TripMealResponse] = []
 
 
 class TripDayFields(BaseModel):

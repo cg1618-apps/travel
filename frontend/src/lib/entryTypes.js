@@ -5,20 +5,30 @@
  */
 
 export const PLACE_FIELDS = {
-  spot: ['companions'],
-  meal: ['companions'],
+  spot: ['content', 'companions'],
+  meal: ['meal_type', 'location', 'content', 'companions'],
   lodging: ['room_type', 'room_number', 'companions', 'price'],
 }
 
+/** The ones the form that adds an entry asks for. The rest are for the card. */
+export const NEW_PLACE_FIELDS = {
+  spot: [],
+  meal: ['meal_type', 'location'],
+  lodging: ['room_type', 'room_number', 'price'],
+}
+
+/** What each kind's name, `place`, is called. */
+export const NAME_LABELS = { spot: '地點', meal: '標題', lodging: '地點' }
+
 export const PLACE_FIELD_LABELS = {
+  meal_type: '類型',
+  location: '地點',
+  content: '內容',
   room_type: '房型',
   room_number: '房號',
   companions: '同行',
   price: '價錢',
 }
-
-/** The kinds with a 內容, above 備註. */
-export const HAS_CONTENT = ['spot', 'meal']
 
 /** What the start and the end are called on each kind. */
 export const TIME_LABELS = {
@@ -35,4 +45,10 @@ export const entryName = (entry) => entry.place ?? `${entry.from_place} → ${en
 export function timesRefused(entryType) {
   const [start, end] = TIME_LABELS[entryType]
   return `${end}時間不能早於${start}時間`
+}
+
+/** What becomes of an entry's meals when it is deleted; nothing when it has none. */
+export function mealsAfterDelete(leg, day) {
+  if (!leg.meals?.length) return ''
+  return day ? '附加的用餐會留在行程裡。' : '附加的用餐也會一起刪除。'
 }

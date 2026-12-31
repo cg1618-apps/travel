@@ -67,9 +67,26 @@ export const TICKET_STATUS_LABELS = {
 export const SHAPES = ['one_way', 'round_trip', 'multi_day']
 export const SHAPE_LABELS = { one_way: '單程', round_trip: '來回', multi_day: '多日' }
 
-/** What a trip entry is. 景點 and 住宿 are on 多日 trips only. */
+/** What a trip entry is. Off a 多日 trip there is only 交通, and
+ * the 用餐 attached to it. */
 export const ENTRY_TYPES = ['transport', 'spot', 'meal', 'lodging']
 export const ENTRY_TYPE_LABELS = { transport: '交通', spot: '景點', meal: '用餐', lodging: '住宿' }
+
+/** A meal's 類型, optional. */
+export const MEAL_TYPES = ['breakfast', 'lunch', 'afternoon_tea', 'dinner', 'late_night', 'snack', 'other']
+export const MEAL_TYPE_LABELS = {
+  breakfast: '早餐',
+  lunch: '午餐',
+  afternoon_tea: '下午茶',
+  dinner: '晚餐',
+  late_night: '消夜',
+  snack: '點心',
+  other: '其他',
+}
+
+/** An entry with no time: left open on purpose, or not decided yet. */
+export const FLEXIBLE_LABEL = '彈性時間'
+export const NO_TIME_LABEL = '未定時間'
 
 /** A trip entry's 類型, in the order the type select lists them. */
 export const TRANSPORT_TYPES = [

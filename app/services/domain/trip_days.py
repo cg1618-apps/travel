@@ -13,8 +13,9 @@ from datetime import date, datetime, timedelta
 
 from sqlalchemy.orm import Session
 
-from app.constants import TAIPEI, Leg, TripShape
+from app.constants import Leg, TripShape
 from app.models import Trip, TripDay, TripLeg
+from app.models.base import local_day
 
 MAX_DAYS = 60
 
@@ -23,16 +24,21 @@ class DayRefused(ValueError):
     """The change cannot be made to this trip's days."""
 
 
-def taipei_day(value: datetime) -> date:
-    return value.astimezone(TAIPEI).date()
-
-
 # --- order in a day ---------------------------------------------------------------
 
 
 def entry_time(entry) -> datetime | None:
     """What an entry is ordered by: its start, else its end."""
     return entry.departs_at or entry.arrives_at
+
+
+def entry_day(entry) -> date | None:
+    """The calendar day of `entry_time`, in the UTC offset that time is written in."""
+    if entry.departs_at is not None:
+        return local_day(entry.departs_at, entry.departs_utc_offset)
+    if entry.arrives_at is not None:
+        return local_day(entry.arrives_at, entry.arrives_utc_offset)
+    return None
 
 
 def in_time_order(entries: Sequence) -> bool:
@@ -69,12 +75,20 @@ def put_in_day(trip: Trip, day: TripDay, entry: TripLeg, index: int | None = Non
         leg.position = position
 
 
-def time_refusal(day: TripDay, departs: datetime | None, arrives: datetime | None) -> str | None:
-    """Why these times do not belong on `day`. An end may fall on a later day:
-    a check-out, a night train."""
-    if departs is not None and taipei_day(departs) != day.date:
-        return f"departs_at must be on {day.date.isoformat()}, the day the entry is on."
-    if arrives is not None and taipei_day(arrives) < day.date:
+def time_refusal(day: TripDay, times, *, attached: bool = False) -> str | None:
+    """Why these times do not belong on `day`. `times` has an entry's two times
+    and their offsets. An end may fall on a later day: a check-out, a night train.
+    So may the start of an attached meal: the breakfast after a sleep.
+
+    An end is judged only without a start, which it cannot come before anyway: a
+    flight east over the date line lands on the day before it left."""
+    if times.departs_at is not None:
+        start = local_day(times.departs_at, times.departs_utc_offset)
+        if attached and start < day.date:
+            return f"departs_at must not be before {day.date.isoformat()}, the day the entry is on."
+        if not attached and start != day.date:
+            return f"departs_at must be on {day.date.isoformat()}, the day the entry is on."
+    elif times.arrives_at is not None and entry_day(times) < day.date:
         return f"arrives_at must not be before {day.date.isoformat()}, the day the entry is on."
     return None
 
@@ -82,17 +96,33 @@ def time_refusal(day: TripDay, departs: datetime | None, arrives: datetime | Non
 # --- dates ------------------------------------------------------------------------
 
 
-def shift_entries(entries: Sequence[TripLeg], days: int) -> None:
-    """Move the times of `entries` and their backups by whole days. Taiwan
-    keeps no daylight saving, so clock times survive."""
+def shift_entries(entries: Iterable[TripLeg], days: int) -> None:
+    """Move the times of `entries`, their backups and their meals by whole days.
+    A UTC offset is fixed, so clock times survive."""
     if days == 0:
         return
-    for entry in entries:
-        for leg in (entry, *entry.backups):
-            if leg.departs_at is not None:
-                leg.departs_at += timedelta(days=days)
-            if leg.arrives_at is not None:
-                leg.arrives_at += timedelta(days=days)
+    for leg in entries:
+        if leg.departs_at is not None:
+            leg.departs_at += timedelta(days=days)
+        if leg.arrives_at is not None:
+            leg.arrives_at += timedelta(days=days)
+        shift_entries([*leg.backups, *leg.meals], days)
+
+
+def detach(trip: Trip, meal: TripLeg) -> None:
+    """Give an attached meal a place of its own: the day its time is on, or its
+    entry's when it has no time. One timed after the trip's last day moves back
+    to that day, its times with it. On its entry's own day it goes right after it.
+    """
+    entry = meal.attached_to
+    date_of = entry_day(meal)
+    day = entry.day
+    if date_of is not None:
+        day = next((d for d in trip.days if d.date == date_of), trip.days[-1])
+        shift_entries([meal], (day.date - date_of).days)
+    index = entries_of(trip, day).index(entry) + 1 if day is entry.day else None
+    meal.attached_to_id = None
+    put_in_day(trip, day, meal, index)
 
 
 def move_start(trip: Trip, start_date: date) -> None:
@@ -122,7 +152,7 @@ def joined(texts: Iterable[str | None], separator: str) -> str | None:
 
 
 def _days_of(entries: Sequence[TripLeg]) -> list[date]:
-    return [taipei_day(entry_time(leg)) for leg in entries if entry_time(leg)]
+    return [day for day in map(entry_day, entries) if day is not None]
 
 
 def _section_dates(trip: Trip, start_date: date | None) -> tuple[date, date]:
@@ -177,7 +207,7 @@ def become_multi_day(db: Session, trip: Trip, start_date: date | None) -> None:
     for day in days:
         day.title = joined((title for on, title, _ in texts if on == day.date), " / ")
         day.notes = joined((notes for on, _, notes in texts if on == day.date), "\n")
-        on_day = [leg for leg in timed if taipei_day(entry_time(leg)) == day.date]
+        on_day = [leg for leg in timed if entry_day(leg) == day.date]
         on_day += [
             leg for leg in untimed
             if (back if leg.section == Leg.RETURN else outbound) == day.date

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 
-import { TIMINGS, daysUntil, departureLabel } from './timing'
+import { TIMINGS, dateLabel, daysUntil, departureLabel } from './timing'
 
 const DEPARTURE = '2026-10-10'
 
@@ -49,8 +49,14 @@ describe('departureLabel', () => {
     expect(departureLabel(DEPARTURE, '2026-10-01')).toBe('9 天後')
   })
 
-  test('shows the date once it has passed, and a dash with none', () => {
-    expect(departureLabel(DEPARTURE, '2026-10-11')).toBe(DEPARTURE)
+  test('counts the days since once it has passed, and shows a dash with none', () => {
+    expect(departureLabel(DEPARTURE, '2026-10-11')).toBe('1 天前')
     expect(departureLabel(null, '2026-10-11')).toBe('—')
   })
+})
+
+test('dateLabel names the year only when it is another one', () => {
+  expect(dateLabel('2026-12-31', '2026-12-01')).toBe('12/31 Thu')
+  expect(dateLabel('2027-01-16', '2026-12-31')).toBe('2027/01/16 Sat')
+  expect(dateLabel(null, '2026-12-31')).toBe('—')
 })

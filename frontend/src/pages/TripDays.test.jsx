@@ -17,7 +17,9 @@ const entry = (id, day_id, position, fields) => ({
   service_number: null, seat: null, price: null, ticket_type: null, booked: false, paid: false,
   collected: false, booking_code: null, notes: null, content: null, links: [], packing_list_id: null,
   packing_list_name: null, has_booked: false, has_paid: false, has_collected: false,
-  has_booking_code: false, departs_at: null, arrives_at: null, backups: [], ...fields,
+  has_booking_code: false, departs_at: null, arrives_at: null, departs_utc_offset: null,
+  arrives_utc_offset: null, flexible_time: false, attached_to_id: null, location: null,
+  meal_type: null, backups: [], meals: [], ...fields,
 })
 const TRIP = {
   id: 1, name: '東京', notes: null, links: [], kind: 'free', usage: 'unused', auto_saved_at: null,
@@ -183,7 +185,7 @@ it('starts a new entry at the end of what comes before it', async () => {
   await press(named(day(1), '取消'))
   await choose(cards(1)[1], '在下面新增')
   await press(named(cards(1)[1], '+ 用餐'))
-  await setValue(cards(1)[1].querySelector('input[aria-label="地點"]'), '一蘭')
+  await setValue(cards(1)[1].querySelector('input[aria-label="標題"]'), '一蘭')
   await press(named(cards(1)[1], '新增'))
   expect(calls[0][2]).toMatchObject({
     entry_type: 'meal', place: '一蘭', after_id: 2, departs_at: at(20, '10:00'),
@@ -211,6 +213,86 @@ it('warns in red when leaving 多日', async () => {
 it('has 內容 on a spot and not on a sleep', async () => {
   await render()
   const labels = (card) => [...card.querySelectorAll('dt')].map((dt) => dt.textContent)
-  expect(labels(cards(1)[1]).slice(-3)).toEqual(['內容', '備註', '連結'])
+  expect(labels(cards(1)[1]).slice(-4)).toEqual(['內容', '同行', '備註', '連結'])
   expect(labels(cards(1)[2])).not.toContain('內容')
+})
+
+describe('attached meals', () => {
+  const breakfast = entry(9, null, null, {
+    entry_type: 'meal', place: '早餐吧', meal_type: 'breakfast', location: '二樓', attached_to_id: 3,
+    departs_at: at(21, '08:00'),
+  })
+  const loose = entry(8, 12, 0, { entry_type: 'meal', place: '一蘭', flexible_time: true })
+  beforeEach(() => {
+    TRIP.legs[2].meals = [breakfast]
+    TRIP.legs.push(loose)
+  })
+  afterEach(() => {
+    TRIP.legs[2].meals = []
+    TRIP.legs.pop()
+  })
+  const attached = (card) => card.querySelector('section[aria-label="附加用餐"]')
+
+  it('shows one inside its entry, on its own day, and takes it out again', async () => {
+    await render()
+    const box = attached(cards(1)[2])
+    expect(box.textContent).toContain('隔天 08:00')
+    expect([...box.querySelectorAll('dt')].map((dt) => dt.textContent)).toEqual(
+      ['類型', '地點', '內容', '同行', '備註', '連結'])
+    await choose(box, '取消附加')
+    expect(calls).toEqual([['PATCH', '/api/trip-legs/9', { attached_to_id: null }]])
+  })
+
+  it('adds one to an entry, without asking for 同行', async () => {
+    await render()
+    const box = attached(cards(1)[2])
+    await press(named(box, '+ 附加用餐'))
+    expect(box.querySelector('input[aria-label="同行"]')).toBeNull()
+    await setValue(box.querySelector('input[aria-label="標題"]'), '宵夜攤')
+    await setValue(box.querySelector('select[aria-label="類型"]:not(li *)') ?? [...box.querySelectorAll('select[aria-label="類型"]')].at(-1), 'late_night')
+    await press(named(box, '新增'))
+    const [method, url, body] = calls[0]
+    expect([method, url]).toEqual(['POST', '/api/trips/1/legs'])
+    expect(body).toMatchObject({ entry_type: 'meal', place: '宵夜攤', meal_type: 'late_night', attached_to_id: 3 })
+    expect(body).not.toHaveProperty('day_id')
+  })
+
+  it('attaches a meal of the day from its ⋯, a sleep of the night before included', async () => {
+    TRIP.legs[2].arrives_at = at(21, '11:00')
+    try {
+      await render()
+      expect(cards(2)[0].textContent).toContain('彈性時間')
+      await choose(cards(2)[0], '附加到其他項目')
+      const select = cards(2)[0].querySelector('select[aria-label="把「一蘭」附加到"]')
+      expect([...select.options].map((option) => option.textContent)).toEqual(['附加到哪個項目', '旅館'])
+      await setValue(select, '3')
+      expect(calls).toEqual([['PATCH', '/api/trip-legs/8', { attached_to_id: 3 }]])
+    } finally {
+      TRIP.legs[2].arrives_at = at(22, '11:00')
+    }
+  })
+})
+
+it('saves 彈性時間 in place of a time, and a time in another UTC offset', async () => {
+  await render()
+  const card = cards(1)[0]
+  await press(card.querySelector('button[aria-label="編輯時間"]'))
+  await setValue(card.querySelector('select[aria-label="出發時區"]'), '540')
+  await press(named(card, '儲存'))
+  expect(calls[0][2]).toMatchObject({
+    departs_at: '2026-12-20T09:00:00+09:00', departs_utc_offset: 540,
+    arrives_at: at(20, '10:00'), arrives_utc_offset: null, flexible_time: false,
+  })
+  await press(card.querySelector('button[aria-label="編輯時間"]'))
+  await press([...card.querySelectorAll('label')].find((l) => l.textContent === '彈性時間').querySelector('input'))
+  expect(card.querySelector('input[aria-label="出發時間"]')).toBeNull()
+  await press(named(card, '儲存'))
+  expect(calls[1][2]).toMatchObject({ flexible_time: true, departs_at: null, arrives_at: null })
+})
+
+it('lists each whole title in 目錄 with its day number', async () => {
+  await render()
+  const first = container.querySelector('nav[aria-label="目錄"] li')
+  expect(first.textContent).toBe('抵達Day 1 · Sun 12/20')
+  expect(first.querySelector('.truncate')).toBeNull()
 })
