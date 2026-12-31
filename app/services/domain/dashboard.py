@@ -39,17 +39,23 @@ def start_of(row: PackingList | Trip) -> datetime | None:
     return None if day is None else datetime.combine(day, time(), tzinfo=TAIPEI)
 
 
+def soonest_first(
+    rows: Iterable[Row], start: Callable[[Row], datetime | None] = start_of
+) -> list[Row]:
+    """By start, a row with none last. Rows that tie, including every row with
+    no start, keep the order they came in (the sort is stable)."""
+    return sorted(rows, key=lambda row: _start_key(start(row)))
+
+
 def on_dashboard(
     rows: Iterable[Row], start: Callable[[Row], datetime | None] = start_of
 ) -> list[Row]:
     """一般 rows that are 使用中 or 未來使用, soonest start first.
 
-    A row with no start goes last; rows that tie, including every row with no
-    start, keep the order they came in (the sort is stable). `start` is
-    `start_of` unless a caller - the pinning test - supplies its own.
+    `start` is `start_of` unless a caller - the pinning test - supplies its own.
     """
-    current = [row for row in rows if row.kind == Kind.FREE and row.usage in CURRENT]
-    return sorted(current, key=lambda row: _start_key(start(row)))
+    current = (row for row in rows if row.kind == Kind.FREE and row.usage in CURRENT)
+    return soonest_first(current, start)
 
 
 #: A stand-in so a missing start still compares; `value is None` already
@@ -69,7 +75,7 @@ def readable_set(db: Session) -> tuple[list[PackingList], list[Trip]]:
     a trip in use whose return list nobody has marked 使用中 yet is exactly the
     case where the app dies mid-trip and the sheet is all there is.
 
-    The rows start in the index endpoints' order - newest created first, then
+    The rows start newest created first, then
     highest id - and the dashboard sorts them soonest start first, so a tab
     sits where the screen would put it. The linked extras follow the
     dashboard lists, trip by trip in that same order and leg by leg in
