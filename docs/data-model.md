@@ -1,6 +1,6 @@
 # Data model
 
-Last verified: 2026-11-19
+Last verified: 2026-12-31
 
 **What this is for.** Every table this application ships, what each column
 means, and which rules the database itself enforces. The vocabularies the
@@ -345,8 +345,8 @@ none can disagree with the trip.
 ## `trip_leg`
 
 One entry (一段) of a trip — the sheet's This time row. The table and the API
-keep the name leg. Times are timestamps with a zone, entered and shown in
-Asia/Taipei, and both are optional. The zone is read through `zoneinfo`, which
+keep the name leg. Times are timestamps with a zone, entered and shown in the UTC
+offset stored beside each, Taiwan's when that is null, and both are optional. The zone is read through `zoneinfo`, which
 needs the operating system's zone database; Windows has none, so `tzdata` is a
 runtime dependency. The relationship orders legs by
 `departs_at`, untimed ones last, then by `id`.
@@ -356,15 +356,21 @@ the same shape in the same table, so it is edited through the same endpoints,
 and `Trip.legs` leaves it out: everything that reads a trip's entries gets the
 entries alone. A backup is reached through `TripLeg.backups`.
 
+**A row with `attached_to_id` set is a meal attached to another entry.** `Trip.legs`
+leaves it out too; it is reached through `TripLeg.meals`.
+
 | Column | Type | Null | Default | Notes |
 | --- | --- | --- | --- | --- |
 | `id` | integer | no | `serial` | |
 | `trip_id` | integer | no | | FK to `trip.id`, `ON DELETE CASCADE`. Indexed. |
 | `backup_of_id` | integer | yes | | FK to `trip_leg.id`, `ON DELETE CASCADE`. Indexed. Set on a 備案; one level only, which the API enforces. |
+| `attached_to_id` | integer | yes | | FK to `trip_leg.id`, `ON DELETE CASCADE`, deferred: a meal can be older than the entry it is attached to, and a restore inserts by `id`. Indexed. Meals only. |
 | `entry_type` | text | no | `transport` | 交通 `transport`, 景點 `spot`, 用餐 `meal` or 住宿 `lodging`. Fixed once created, which the API enforces. Which fields each has is `app/services/domain/entry_types.py`. |
-| `day_id` | integer | yes | | FK to `trip_day.id`, `ON DELETE CASCADE`. Indexed. Set on every entry of a multi-day trip, null on any other trip and on a backup. |
+| `day_id` | integer | yes | | FK to `trip_day.id`, `ON DELETE CASCADE`. Indexed. Set on every entry of a multi-day trip, null on any other trip, on a backup and on an attached meal. |
 | `position` | integer | yes | | The entry's place in its day. Set exactly when `day_id` is. |
-| `place` | text | yes | | 地點, where anything but transport is. |
+| `place` | text | yes | | 地點, where a spot or a sleep is; on a meal, its 標題. |
+| `meal_type` | text | yes | | 類型: `breakfast`, `lunch`, `afternoon_tea`, `dinner`, `late_night`, `snack` or `other`. Meals only. |
+| `location` | text | yes | | 地點 of a meal. Meals only. |
 | `companions` | text | yes | | 同行, free text. Not on transport. |
 | `content` | text | yes | | 內容. Spots and meals only. |
 | `room_type`, `room_number` | text | yes | | 房型 and 房號. Sleeps only. |
@@ -372,6 +378,8 @@ entries alone. A backup is reached through `TripLeg.backups`.
 | `to_place` | text | yes | | Required on transport and null on any other kind. |
 | `departs_at` | timestamptz | yes | | |
 | `arrives_at` | timestamptz | yes | | Never before `departs_at`. Set to `departs_at` by the API when only the departure is given. |
+| `departs_utc_offset`, `arrives_utc_offset` | integer | yes | | The clock each time is written on, in minutes from UTC. Null is Taiwan's, +480. |
+| `flexible_time` | boolean | no | `false` | 彈性時間: deliberately without a time. |
 | `transport_type` | text | yes | | 高鐵 `hsr`, 火車 `train`, 捷運 `metro`, 公車 `bus`, 客運 `coach`, 開車 `car`, 腳踏車 `bike`, 走路 `walk`, 飛機 `flight`, 船 `ship`, 其他 `other`. Decides the fields shown and the labels carried (`LEG_TYPES`, `business-rules.md`). Required on transport and null on any other kind. |
 | `direction` | text | yes | | 方向, free text. |
 | `ride_type` | text | yes | | 乘車類型 for `car` (`hail`, `own_car`, `car_rental`), 類型 for `bike` (`own_bike`, `youbike`, `moovo`, `bike_rental`). The CHECK is over the union; the API refuses a value that is not the entry's type's. |
@@ -415,6 +423,11 @@ pair's two lists belongs to which journey.
 | `ck_trip_leg_position_iff_day` | `(day_id IS NULL) = (position IS NULL)`. |
 | `ck_trip_leg_day_has_no_section` | `day_id IS NULL OR section IS NULL`. |
 | `ck_trip_leg_backup_has_no_day` | `backup_of_id IS NULL OR day_id IS NULL`. |
+| `ck_trip_leg_meal_type` | Null, or one of the seven. |
+| `ck_trip_leg_meal_fields_only_on_meal` | `entry_type = 'meal' OR (meal_type IS NULL AND location IS NULL)`. |
+| `ck_trip_leg_attached_is_a_placeless_meal` | An attached row is a meal with no `backup_of_id`, `day_id` or `section`. |
+| `ck_trip_leg_flexible_has_no_time` | `NOT flexible_time OR (departs_at IS NULL AND arrives_at IS NULL)`. |
+| `ck_trip_leg_utc_offsets` | Each null, or from UTC-12 to UTC+14. |
 | `fk_trip_leg_day` | `ON DELETE CASCADE`: deleting a day deletes what is on it. |
 | `uq_trip_leg_packing_list_id` | A list is linked from at most one leg. The API checks first for a readable `409`; this holds under a race. |
 | `fk_trip_leg_trip` | `ON DELETE CASCADE`, at the database level. |

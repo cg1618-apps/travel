@@ -37,7 +37,7 @@ describe('progressParts', () => {
 
   it('counts no_need as settled and reports outstanding checks', () => {
     const parts = progressParts([item('packed'), item('no_need'), item('not_packed', true)])
-    expect(parts).toEqual({ settled: '已處理 2 / 3', unchecked: ' · 1 項待確認', ready: null })
+    expect(parts).toEqual({ settled: '已處理 2 / 3', unpacked: ' · 1 項待打包', unchecked: ' · 1 項待確認', ready: null })
   })
 
   it('is ready only when everything is settled and checked', () => {
@@ -45,5 +45,6 @@ describe('progressParts', () => {
       ' · 可以出發了',
     )
     expect(progressParts([item('packed', true, false)]).ready).toBeNull()
+    expect(progressParts([item('packed', true, false)]).unpacked).toBeNull()
   })
 })

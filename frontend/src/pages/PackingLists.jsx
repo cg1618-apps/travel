@@ -18,6 +18,7 @@ import { IndexTabs } from '../components/IndexTabs'
 import { KindControls } from '../components/KindControls'
 import { ErrorState, LoadingState } from '../components/States'
 import { send, useApiMutation, useApiQuery } from '../hooks/useApiQuery'
+import { taipeiToday } from '../lib/calendar'
 import {
   AUTO_SAVE_LIMIT,
   TABS,
@@ -27,7 +28,7 @@ import {
   tabCounts,
 } from '../lib/kinds'
 import { KIND_LABELS, LEG_LABELS } from '../lib/labels'
-import { departureLabel } from '../lib/timing'
+import { dateLabel, departureLabel } from '../lib/timing'
 import { firstLine } from '../lib/trips'
 
 const INDEX_KEY = ['packing-lists']
@@ -46,6 +47,7 @@ const NOTE_TABS = ['saved', 'auto_saved']
 
 /** `showNote` puts the first line of 保存備註 under the name, on the tabs where it matters. */
 function Table({ rows, empty, showNote = false, onPatch, onMakeTemplate }) {
+  const today = taipeiToday().key
   return (
     <>
       {rows.length === 0 ? (
@@ -58,6 +60,9 @@ function Table({ rows, empty, showNote = false, onPatch, onMakeTemplate }) {
                 清單
               </th>
               <th scope="col" className="w-28 px-2 py-2 text-left font-semibold">
+                日期
+              </th>
+              <th scope="col" className="w-24 px-2 py-2 text-left font-semibold">
                 出發
               </th>
               <th scope="col" className="w-28 px-2 py-2 text-left font-semibold">
@@ -82,7 +87,10 @@ function Table({ rows, empty, showNote = false, onPatch, onMakeTemplate }) {
                     <span className="block text-xs text-text-faint">{firstLine(row.archive_note)}</span>
                   )}
                 </td>
-                <td className="px-2 py-2 text-text-muted">{departureLabel(row.departure_at, new Date())}</td>
+                <td className="whitespace-nowrap px-2 py-2 tabular-nums text-text-muted">
+                  {dateLabel(row.departure_at, today)}
+                </td>
+                <td className="px-2 py-2 text-text-muted">{departureLabel(row.departure_at, today)}</td>
                 <td className="px-2 py-2 tabular-nums text-text-muted">
                   {row.settled_count} / {row.item_count}
                 </td>

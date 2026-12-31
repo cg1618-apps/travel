@@ -16,14 +16,13 @@ _TRANSPORT = frozenset(
         "booking_code", *FLAGS,
     }
 )
-#: 用餐 is 景點 under another name: the same fields, the same card.
-_VISIT = frozenset({"place", "companions", "content"})
+_SPOT = frozenset({"place", "companions", "content"})
 #: The fields that belong to some kinds and not others. The times, 備註, 連結, the
 #: packing list and where the entry sits belong to all of them.
 FIELDS: dict[EntryType, frozenset[str]] = {
     EntryType.TRANSPORT: _TRANSPORT,
-    EntryType.SPOT: _VISIT,
-    EntryType.MEAL: _VISIT,
+    EntryType.SPOT: _SPOT,
+    EntryType.MEAL: _SPOT | {"location", "meal_type"},
     EntryType.LODGING: frozenset(
         {"place", "companions", "room_type", "room_number", "price", "booking_code"}
     ),

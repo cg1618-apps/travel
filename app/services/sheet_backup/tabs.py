@@ -24,7 +24,9 @@ every row it points at, so each foreign key finds its target.
 
 Trip Leg also points at itself (`trip_leg.backup_of_id`). A tab order cannot
 settle that one; the rows can, because a tab is written and restored by `id`
-and a backup is always created after the entry it stands in for.
+and a backup is always created after the entry it stands in for. So does
+`trip_leg.attached_to_id`, where a meal can be older than its entry: that foreign
+key is deferred, and judged once every row is in.
 
 Label Option points at nothing and comes first; Note points at nothing either
 and comes after the trips. Deleting runs the other way.

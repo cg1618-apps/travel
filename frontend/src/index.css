@@ -26,6 +26,7 @@
   --color-brand-hover: var(--c-brand-hover);
   --color-brand-soft: var(--c-brand-soft);
   --color-on-brand: var(--c-on-brand);
+  --color-today: var(--c-today);
   --color-ink: var(--c-ink);
   --color-ink-text: var(--c-ink-text);
 
@@ -60,6 +61,7 @@
   --c-brand-hover: #63397f;
   --c-brand-soft: rgb(122 76 158 / 0.08);
   --c-on-brand: #ffffff;
+  --c-today: #fbe8b4;         /* a row whose day is today */
   --c-ink: #1c1a17;
   --c-ink-text: #f8f6f1;
 }
@@ -79,6 +81,7 @@
   --c-brand-hover: #d4b8f0;
   --c-brand-soft: rgb(194 160 230 / 0.14);
   --c-on-brand: #17150f;
+  --c-today: #4a3a12;
   --c-ink: #0f0e0a;
   --c-ink-text: #ece8df;
 }
@@ -99,6 +102,7 @@
     --c-brand-hover: #d4b8f0;
     --c-brand-soft: rgb(194 160 230 / 0.14);
     --c-on-brand: #17150f;
+    --c-today: #4a3a12;
     --c-ink: #0f0e0a;
     --c-ink-text: #ece8df;
   }

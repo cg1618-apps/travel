@@ -1,6 +1,6 @@
 # Business rules
 
-Last verified: 2026-11-19
+Last verified: 2026-12-31
 
 **What this is for.** The rules that are not visible in the schema — what kind
 a list or trip is and how it moves between kinds, what fills 自動保存 and what
@@ -226,7 +226,7 @@ resets**, as with a packing list.
 
 | Carries | Resets |
 | --- | --- |
-| trip `notes` (unless the request sends its own), its links, `shape`, `outbound_title`, `outbound_notes`, `return_title`, `return_notes`; the days, with their titles and remarks; each leg's `entry_type`, day and `position`, `from_place`, `to_place`, `place`, `companions`, `room_type`, `transport_type`, `direction`, `ride_type`, `section`, the four `has_*` switches, `service`, `service_number`, `price`, `ticket_type`, `content`, `notes`, its links, its times, shifted, and its backups, copied the same way | trip `ticket_status` → `not_bought`, `done` → `false`; each leg's and backup's `booked`, `paid`, `collected` → `false`; `booking_code`, `seat`, `room_number`, `packing_list_id` → null |
+| trip `notes` (unless the request sends its own), its links, `shape`, `outbound_title`, `outbound_notes`, `return_title`, `return_notes`; the days, with their titles and remarks; each leg's `entry_type`, day and `position`, `from_place`, `to_place`, `place`, `companions`, `meal_type`, `location`, `room_type`, `transport_type`, `direction`, `ride_type`, `section`, the four `has_*` switches, `service`, `service_number`, `price`, `ticket_type`, `content`, `notes`, its links, its times, shifted, with their UTC offsets and `flexible_time`, and its backups and attached meals, copied the same way | trip `ticket_status` → `not_bought`, `done` → `false`; each leg's and backup's `booked`, `paid`, `collected` → `false`; `booking_code`, `seat`, `room_number`, `packing_list_id` → null |
 
 The name and `kind` come from the request. The source's own `kind`, `usage`,
 `archive_note` and `visibility` are not copied, so a copy of a template is a
@@ -374,12 +374,13 @@ A 多日 trip has 1 to 60 days, each with an optional title and remark, and ever
 entry is on one. The rules are `app/services/domain/trip_days.py`.
 
 **An entry is 交通, 景點, 用餐 or 住宿** (`entry_type`), fixed once created. All but
-交通 exist only here. 用餐 is 景點 under another name: the same fields and rules.
+交通 exist only here, but for a 用餐 attached to a 交通 (below).
 
 | Kind | Has, besides its times, 備註, packing list and 備案 |
 | --- | --- |
 | `transport` | Everything under "Trip entries and their types". |
-| `spot`, `meal` | `place` (required), `content` (內容), `companions`. |
+| `spot` | `place` (required), `content` (內容), `companions`. |
+| `meal` | `place` (required; its 標題), `meal_type` (類型), `location` (地點), `content`, `companions`. |
 | `lodging` | `place` (required), `room_type`, `room_number`, `companions`, `price`, `booking_code`. |
 
 A field of another kind is refused. Spots, meals and sleeps have no ticks, so they never
@@ -401,13 +402,41 @@ filled from the other.
 
 **Dates.** A day's date is `start_date` plus its position.
 
-- A start is on the day the entry is on. An end may be on a later one — a
-  check-out, a night train — but not an earlier one.
+- A start is on the day the entry is on. An end may be on a later one, a
+  check-out or a night train. It is never an earlier moment than the start, though
+  a flight over the date line may land on the day before.
+- A time's day is the one on its own clock, in its UTC offset.
 - **Whatever changes a day's date moves the times of its entries and their
   backups by as many days**: changing `start_date`, or adding, deleting or
   reordering days. Moving an entry to another day does the same to that entry.
-- Deleting a day deletes its entries. The last day cannot be deleted.
+- Deleting a day deletes its entries and their attached meals. The last day cannot be deleted.
 - The trip starts at Day 1, for the dashboard and for a copy.
+
+## Attached meals (附加用餐)
+
+**A meal can be attached to a 交通, a 景點 or a 住宿**, any number to each, on a trip
+of any shape (`trip_leg.attached_to_id`). Not to another meal or a 備案.
+
+- **It is wherever its entry is.** It has no day, section or place in the order, and
+  moves with its entry, its times by the same number of days.
+- **It may start on a later day than its entry**, the breakfast after a sleep, but
+  not on an earlier one. Attaching never changes its times.
+- **It can be detached only on a 多日 trip**, to the day its time is on, or its
+  entry's when it has none; on its entry's own day it goes right after it.
+- **Deleting its entry** detaches it on a 多日 trip and deletes it on any other.
+- A change of shape keeps the meals of a 交通 and deletes those of a 景點 or 住宿
+  with it.
+- It can have a packing list and 備案 of its own, and never keeps a trip from ready.
+
+## 彈性時間 and UTC offsets
+
+**An entry is 未定時間, 彈性時間 or timed.** `flexible_time` replaces both times:
+setting it with a time is refused, and giving a flexible entry a time clears it. A
+flexible entry is ordered as an untimed one.
+
+**Each time has its own UTC offset**, UTC+8 unless chosen, so a flight leaves on
+one clock and lands on another. Order and duration compare the moments; the day a
+time is on, and what is shown, are read on its own clock.
 
 ## Links (連結)
 

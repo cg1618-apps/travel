@@ -5,9 +5,9 @@ from datetime import date
 from sqlalchemy import CheckConstraint, Date, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
-from app.constants import TAIPEI, Leg, Visibility
+from app.constants import Leg, Visibility
 from app.database import Base
-from app.models.base import KindMixin, TimestampMixin, in_clause, kind_constraints
+from app.models.base import KindMixin, TimestampMixin, in_clause, kind_constraints, local_day
 
 
 class PackingList(Base, TimestampMixin, KindMixin):
@@ -68,14 +68,14 @@ class PackingList(Base, TimestampMixin, KindMixin):
     )
 
     def _leg_day(self) -> date | None:
-        """The Taipei day the linked leg gives: its departure's, else the day of
-        a multi-day trip it is on; None when it has neither."""
+        """The day the linked leg gives: its departure's, where it departs, else
+        the day of a multi-day trip it is on; None when it has neither."""
         leg = self.trip_leg
         if leg is None:
             return None
         if leg.departs_at is not None:
-            return leg.departs_at.astimezone(TAIPEI).date()
-        return leg.day.date if leg.day is not None else None
+            return local_day(leg.departs_at, leg.departs_utc_offset)
+        return leg.on_day.date if leg.on_day is not None else None
 
     @property
     def effective_departure_at(self) -> date | None:

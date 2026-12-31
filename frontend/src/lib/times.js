@@ -1,11 +1,14 @@
 /**
- * A start and an end as the forms hold them: `YYYY-MM-DDTHH:MM`, `''` for
- * none, or one half alone (`2026-10-01T`, `T09:30`) while it is being filled.
+ * A form's times, one object: `departs` and `arrives` are `YYYY-MM-DDTHH:MM`,
+ * `''` for none, or one half alone (`2026-10-01T`, `T09:30`) while it is being
+ * filled. `departsOffset` and `arrivesOffset` are the UTC offset each is
+ * written in, minutes, null for Taiwan's. `flexible` is 彈性時間, which leaves
+ * the others unsaved.
  */
 
 import { addDays, daysApart } from './days'
 import { TIME_LABELS } from './entryTypes'
-import { fromTaipeiInput, taipeiInputValue } from './trips'
+import { TAIPEI_OFFSET, fromLocalValue, localValue } from './trips'
 
 const pad = (number) => String(number).padStart(2, '0')
 
@@ -30,16 +33,49 @@ export function splitTime(value) {
 }
 
 /** What a form with nothing to go by opens with. */
-export const NO_TIMES = { departs: '', arrives: '' }
+export const NO_TIMES = {
+  departs: '', arrives: '', departsOffset: null, arrivesOffset: null, flexible: false,
+}
 
 export const joinTime = (date, clock) => (date || clock ? `${date}T${clock}` : '')
 
 /** An instant as a form holds it, and back; a half-filled one is no time. */
-export const timeValue = (iso) => (iso ? taipeiInputValue(iso) : '')
-export function timePayload(value) {
+export const timeValue = (iso, offset = null) => (iso ? localValue(iso, offset) : '')
+export function timePayload(value, offset = null) {
   const { date, clock } = splitTime(value)
-  return date && clock ? fromTaipeiInput(value) : null
+  return date && clock ? fromLocalValue(value, offset) : null
 }
+
+/** What a form's times are to the API: every time field, so none is left behind. */
+export function timesPayload({ departs, arrives, departsOffset, arrivesOffset, flexible }) {
+  const departs_at = flexible ? null : timePayload(departs, departsOffset)
+  const arrives_at = flexible ? null : timePayload(arrives, arrivesOffset)
+  return {
+    flexible_time: flexible,
+    departs_at,
+    arrives_at,
+    departs_utc_offset: departs_at && departsOffset,
+    arrives_utc_offset: arrives_at && arrivesOffset,
+  }
+}
+
+/** The UTC offsets in use, minutes, west to east. */
+export const UTC_OFFSETS = [
+  -720, -660, -600, -570, -540, -480, -420, -360, -300, -240, -210, -180, -120, -60, 0, 60, 120, 180,
+  210, 240, 270, 300, 330, 345, 360, 390, 420, 480, 525, 540, 570, 600, 630, 660, 720, 765, 780, 840,
+]
+
+/** The start moved to another offset, its clock kept. An end with no clock time
+ * yet follows, since most entries end where they start. Taiwan's is null. */
+export function withStartOffset(times, offset) {
+  const departsOffset = offset === TAIPEI_OFFSET ? null : offset
+  const follows = !splitTime(times.arrives).clock
+  return { ...times, departsOffset, ...(follows ? { arrivesOffset: departsOffset } : {}) }
+}
+export const withEndOffset = (times, offset) => ({
+  ...times,
+  arrivesOffset: offset === TAIPEI_OFFSET ? null : offset,
+})
 
 /**
  * What a form opens with for an entry that has times. An end equal to the
@@ -47,10 +83,19 @@ export function timePayload(value) {
  * left out and a later start is not refused.
  */
 export function startingTimes(entry, { onDay = false } = {}) {
-  const departs = timeValue(entry.departs_at)
-  const arrives = timeValue(entry.arrives_at)
-  if (!departs || arrives !== departs) return { departs, arrives }
-  return { departs, arrives: onDay ? '' : joinTime(splitTime(departs).date, '') }
+  const departsOffset = entry.departs_utc_offset ?? null
+  const arrivesOffset = entry.arrives_utc_offset ?? null
+  const times = {
+    departs: timeValue(entry.departs_at, departsOffset),
+    arrives: timeValue(entry.arrives_at, arrivesOffset),
+    departsOffset,
+    arrivesOffset,
+    flexible: Boolean(entry.flexible_time),
+  }
+  const filled =
+    entry.departs_at && entry.arrives_at && new Date(entry.departs_at) - new Date(entry.arrives_at) === 0
+  if (!filled) return times
+  return { ...times, arrives: onDay ? '' : joinTime(splitTime(times.departs).date, '') }
 }
 
 /**
@@ -75,7 +120,8 @@ export const movedEnd = (arrives, date, gap) => joinTime(addDays(date, gap), spl
 
 /** Why these times cannot be saved yet, or null. An end left at the start's
  * date with no clock time is only the form's fill, so it is no end at all. */
-export function timesProblem(departs, arrives, entryType = 'transport') {
+export function timesProblem({ departs, arrives, flexible }, entryType = 'transport') {
+  if (flexible) return null
   const [startLabel, endLabel] = TIME_LABELS[entryType]
   const start = splitTime(departs)
   const end = splitTime(arrives)

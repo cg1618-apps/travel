@@ -17,8 +17,11 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.constants import (
+    MAX_UTC_OFFSET,
+    MIN_UTC_OFFSET,
     EntryType,
     Leg,
+    MealType,
     RideType,
     TicketStatus,
     TransportType,
@@ -131,12 +134,13 @@ class Trip(Base, TimestampMixin, KindMixin):
         order_by="TripDay.position",
     )
 
-    #: The trip's entries, without their backups: readiness, dates, the
-    #: dashboard and the sheet all read this, and a 備案 counts for none of them.
-    #: A backup hangs off its entry, as `TripLeg.backups`.
+    #: The trip's entries, without their backups or attached meals: readiness,
+    #: dates, the dashboard and the sheet all read this, and neither counts for
+    #: any of them. They hang off their entry, as `TripLeg.backups` and `.meals`.
     legs = relationship(
         "TripLeg",
-        primaryjoin="and_(Trip.id == TripLeg.trip_id, TripLeg.backup_of_id.is_(None))",
+        primaryjoin="and_(Trip.id == TripLeg.trip_id, TripLeg.backup_of_id.is_(None), "
+        "TripLeg.attached_to_id.is_(None))",
         back_populates="trip",
         cascade="all, delete-orphan",
         passive_deletes=True,
@@ -232,6 +236,30 @@ class TripLeg(Base, TimestampMixin):
         CheckConstraint(
             "backup_of_id IS NULL OR day_id IS NULL", name="ck_trip_leg_backup_has_no_day"
         ),
+        CheckConstraint(
+            in_clause("meal_type", MealType, nullable=True), name="ck_trip_leg_meal_type"
+        ),
+        CheckConstraint(
+            "entry_type = 'meal' OR (meal_type IS NULL AND location IS NULL)",
+            name="ck_trip_leg_meal_fields_only_on_meal",
+        ),
+        # An attached meal is wherever its entry is, so it has no place of its own.
+        CheckConstraint(
+            "attached_to_id IS NULL OR (entry_type = 'meal' AND backup_of_id IS NULL "
+            "AND day_id IS NULL AND section IS NULL)",
+            name="ck_trip_leg_attached_is_a_placeless_meal",
+        ),
+        CheckConstraint(
+            "NOT flexible_time OR (departs_at IS NULL AND arrives_at IS NULL)",
+            name="ck_trip_leg_flexible_has_no_time",
+        ),
+        CheckConstraint(
+            " AND ".join(
+                f"({column} IS NULL OR {column} BETWEEN {MIN_UTC_OFFSET} AND {MAX_UTC_OFFSET})"
+                for column in ("departs_utc_offset", "arrives_utc_offset")
+            ),
+            name="ck_trip_leg_utc_offsets",
+        ),
         # One leg per list: a list is packed for one journey.
         UniqueConstraint("packing_list_id", name="uq_trip_leg_packing_list_id"),
     )
@@ -250,6 +278,19 @@ class TripLeg(Base, TimestampMixin):
         nullable=True,
         index=True,
     )
+    #: Set on a meal inside a transport, a spot or a sleep. Deferred, because the
+    #: entry may be the newer row and a restore inserts by id.
+    attached_to_id: Mapped[int | None] = mapped_column(
+        ForeignKey(
+            "trip_leg.id",
+            ondelete="CASCADE",
+            name="fk_trip_leg_attached_to",
+            deferrable=True,
+            initially="DEFERRED",
+        ),
+        nullable=True,
+        index=True,
+    )
     #: 交通, 景點, 用餐 or 住宿. Fixed once created.
     entry_type: Mapped[str] = mapped_column(
         String, nullable=False, default=EntryType.TRANSPORT, server_default=EntryType.TRANSPORT
@@ -263,10 +304,14 @@ class TripLeg(Base, TimestampMixin):
     )
     #: Its place in the day. Set exactly when `day_id` is.
     position: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    #: Transport goes between two places; anything else is at one.
+    #: Transport goes between two places; anything else has one name, `place`:
+    #: a spot's or a sleep's 地點, a meal's 標題.
     from_place: Mapped[str | None] = mapped_column(String, nullable=True)
     to_place: Mapped[str | None] = mapped_column(String, nullable=True)
     place: Mapped[str | None] = mapped_column(String, nullable=True)
+    #: A meal's 地點 and 類型.
+    location: Mapped[str | None] = mapped_column(String, nullable=True)
+    meal_type: Mapped[str | None] = mapped_column(String, nullable=True)
     #: 內容, what is done or eaten there. Spots and meals only.
     content: Mapped[str | None] = mapped_column(Text, nullable=True)
     #: 同行, free text. Anything but transport.
@@ -278,6 +323,14 @@ class TripLeg(Base, TimestampMixin):
     #: a visit's hours, check-in and check-out.
     departs_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     arrives_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    #: The UTC offset each time is written in, in minutes; null is Taiwan's.
+    #: The times themselves are instants, so this moves nothing.
+    departs_utc_offset: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    arrives_utc_offset: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    #: 彈性時間: left open on purpose, where no time at all is 未定時間.
+    flexible_time: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
     #: 高鐵, 火車, ... What the entry shows is `LEG_TYPES[transport_type]` in
     #: `app.services.domain.leg_types`.
     transport_type: Mapped[str | None] = mapped_column(
@@ -336,6 +389,7 @@ class TripLeg(Base, TimestampMixin):
     )
     backups = relationship(
         "TripLeg",
+        foreign_keys="TripLeg.backup_of_id",
         cascade="all",
         passive_deletes=True,
         # By departure, undated last. A lambda because TripLeg is still being
@@ -346,3 +400,24 @@ class TripLeg(Base, TimestampMixin):
     @property
     def packing_list_name(self) -> str | None:
         return self.packing_list.name if self.packing_list else None
+    #: The meals attached to this entry, in time order, untimed last.
+    meals = relationship(
+        "TripLeg",
+        foreign_keys="TripLeg.attached_to_id",
+        back_populates="attached_to",
+        cascade="all",
+        passive_deletes=True,
+        order_by=lambda: (TripLeg.departs_at.asc().nulls_last(), TripLeg.id),
+    )
+    attached_to = relationship(
+        "TripLeg",
+        foreign_keys="TripLeg.attached_to_id",
+        remote_side="TripLeg.id",
+        back_populates="meals",
+    )
+
+    @property
+    def on_day(self) -> TripDay | None:
+        """The day it is on, an attached meal's being its entry's; None off a
+        multi-day trip and on a backup."""
+        return self.attached_to.day if self.attached_to is not None else self.day

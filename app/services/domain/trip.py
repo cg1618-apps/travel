@@ -14,7 +14,7 @@ from app.constants import TAIPEI, EntryType, Leg, TicketStatus, TripShape
 from app.models import Trip, TripDay, TripLeg, TripLegLink, TripLink
 from app.models.link import link_rows
 from app.services.domain.leg_types import unticked_labels
-from app.services.domain.trip_days import become_multi_day, joined
+from app.services.domain.trip_days import become_multi_day, entry_day, joined
 
 
 def earliest_departure(trip: Trip) -> datetime | None:
@@ -29,6 +29,18 @@ def trip_start(trip: Trip) -> datetime | None:
     if trip.shape == TripShape.MULTI_DAY:
         return datetime.combine(trip.start_date, time(), tzinfo=TAIPEI)
     return earliest_departure(trip)
+
+
+def start_day(trip: Trip) -> date | None:
+    """The calendar day of `trip_start`, where the trip starts."""
+    if trip.shape == TripShape.MULTI_DAY:
+        return trip.start_date
+    first = min(
+        (leg for leg in trip.legs if leg.departs_at is not None),
+        key=lambda leg: leg.departs_at,
+        default=None,
+    )
+    return None if first is None else entry_day(first)
 
 
 # --- readiness ------------------------------------------------------------------
@@ -80,7 +92,7 @@ def settle_done(db: Session, trip: Trip) -> None:
 #: part of itself behind would read as a booking that is simply wrong.
 _STAYS_WITH_THE_ROW = frozenset(
     {
-        "id", "trip_id", "backup_of_id", "section", "day_id", "position", "packing_list_id",
+        "id", "trip_id", "backup_of_id", "attached_to_id", "section", "day_id", "position", "packing_list_id",
         "created_at", "updated_at",
     }
 )
@@ -141,7 +153,11 @@ def shape_losses(trip: Trip, shape: TripShape) -> list[str]:
     """
     losses = []
     if trip.shape == TripShape.MULTI_DAY:
-        places = sum(1 for leg in trip.legs if leg.entry_type != EntryType.TRANSPORT)
+        # A meal attached to a transport stays with it; one attached to a spot or
+        # a sleep goes with that.
+        places = sum(
+            1 + len(leg.meals) for leg in trip.legs if leg.entry_type != EntryType.TRANSPORT
+        )
         if places:
             losses.append(_counted(places, "spot, meal or sleep", "spots, meals or sleeps"))
         parts, one, many = [(d.title, d.notes) for d in trip.days], "day's", "days'"
@@ -221,13 +237,14 @@ def copy_legs(db: Session, source: Trip, target: Trip, start_date: date | None) 
     """Copy `source`'s links, days and legs onto `target`: definition carries, state resets.
 
     Every timed leg moves by the whole days between `start_date` and the
-    Taipei calendar day the source starts on, so clock times
-    and the gaps between legs survive. Taiwan keeps no daylight saving, so a
+    calendar day the source starts on, so clock times
+    and the gaps between legs survive. A UTC offset is fixed, so a
     whole-day shift never moves a clock time. With no start
     there is nothing to anchor a shift, and the times are copied unmoved.
 
     Carried: the journey, its links, its type, direction, ride type, label switches,
-    section or day, place in the day, and backups, which copy the same way and move by the same days.
+    section or day, place in the day, and backups and attached meals, which copy the same way and
+    move by the same days.
     Reset: booking state, the booking code, the seat and the room number, which belong to one
     booking. The packing-list link cannot carry - a list is linked from at most
     one leg - so it resets too, and the legs that had one are returned for the
@@ -240,10 +257,10 @@ def copy_legs(db: Session, source: Trip, target: Trip, start_date: date | None) 
         target.days = copies
         db.flush()
         day_ids |= {old.id: new.id for old, new in zip(source.days, copies, strict=True)}
-    first = trip_start(source)
+    first = start_day(source)
     shift = timedelta(0)
     if first is not None and start_date is not None:
-        shift = timedelta(days=(start_date - first.astimezone(TAIPEI).date()).days)
+        shift = timedelta(days=(start_date - first).days)
 
     def moved(value: datetime | None) -> datetime | None:
         return None if value is None else value + shift
@@ -256,6 +273,8 @@ def copy_legs(db: Session, source: Trip, target: Trip, start_date: date | None) 
             from_place=leg.from_place,
             to_place=leg.to_place,
             place=leg.place,
+            location=leg.location,
+            meal_type=leg.meal_type,
             content=leg.content,
             companions=leg.companions,
             room_type=leg.room_type,
@@ -263,6 +282,9 @@ def copy_legs(db: Session, source: Trip, target: Trip, start_date: date | None) 
             position=leg.position,
             departs_at=moved(leg.departs_at),
             arrives_at=moved(leg.arrives_at),
+            departs_utc_offset=leg.departs_utc_offset,
+            arrives_utc_offset=leg.arrives_utc_offset,
+            flexible_time=leg.flexible_time,
             transport_type=leg.transport_type,
             direction=leg.direction,
             ride_type=leg.ride_type,
@@ -286,11 +308,12 @@ def copy_legs(db: Session, source: Trip, target: Trip, start_date: date | None) 
             room_number=None,
             packing_list_id=None,
             backups=[copied(backup) for backup in leg.backups],
+            meals=[copied(meal) for meal in leg.meals],
         )
 
     unlinked = []
-    for leg in source.legs:
-        db.add(copied(leg))
+    db.add_all([copied(leg) for leg in source.legs])
+    for leg in (row for entry in source.legs for row in (entry, *entry.meals)):
         if leg.packing_list is not None:
             unlinked.append(
                 {

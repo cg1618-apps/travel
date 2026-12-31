@@ -39,7 +39,7 @@ import { TextAreaCell, TextCell } from '../components/Cell'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { CreateFromTemplate } from '../components/CreateFromTemplate'
 import { EvictDialog } from '../components/EvictDialog'
-import { KindControls } from '../components/KindControls'
+import { SaveControls, UsageSelect } from '../components/KindControls'
 import { LinksField } from '../components/LinkRows'
 import { RowMenu } from '../components/RowMenu'
 import { Segmented } from '../components/Segmented'
@@ -215,11 +215,12 @@ function shapeChange(from, to) {
     return to === 'round_trip'
       ? {
           body: 'Day 1 的交通會變成去程，之後每一天的交通會變成回程，標題和備註會一起帶過去。',
-          warning: '景點、用餐和住宿，以及它們的備案，都會刪除，無法復原。',
+          warning: '景點、用餐和住宿，以及它們的備案，都會刪除，無法復原。附加在交通的用餐會留著。',
         }
       : {
           body: '所有交通會放在同一個列表。',
-          warning: '景點、用餐和住宿，以及它們的備案，還有每一天的標題和備註，都會刪除，無法復原。',
+          warning:
+            '景點、用餐和住宿，以及它們的備案，還有每一天的標題和備註，都會刪除，無法復原。附加在交通的用餐會留著。',
         }
   }
   return to === 'one_way'
@@ -485,11 +486,8 @@ function TripView({ trip, unlinked, ticketTypes, actions, onDeleted, onDismissNo
             onDelete={() => setConfirming(true)}
           />
         </div>
-        {/* 已準備完成 and the tickets are this trip's own, independent of 狀態
-            and kind; a 範本 is only a starting point, so it has neither. */}
         <div className="flex flex-wrap items-center gap-2">
-          <KindControls row={trip} noun="行程" onPatch={patchTrip} onMakeTemplate={makeTemplate} />
-          {trip.kind !== 'template' && <Readiness trip={trip} onPatch={patchTripAsync} />}
+          <UsageSelect row={trip} onPatch={patchTrip} />
           <ShapeToggle trip={trip} onPatch={patchTripAsync} />
           {multiDay && <StartDate key={trip.start_date} trip={trip} onPatch={patchTripAsync} />}
           {trip.kind === 'template' && (
@@ -509,7 +507,17 @@ function TripView({ trip, unlinked, ticketTypes, actions, onDeleted, onDismissNo
               }
             />
           )}
+          <div className="ml-auto">
+            <SaveControls row={trip} noun="行程" onPatch={patchTrip} onMakeTemplate={makeTemplate} />
+          </div>
         </div>
+        {/* 已準備完成 and the tickets are this trip's own, independent of 狀態
+            and kind; a 範本 is only a starting point, so it has neither. */}
+        {trip.kind !== 'template' && (
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <Readiness trip={trip} onPatch={patchTripAsync} />
+          </div>
+        )}
         <TextAreaCell
           value={trip.notes}
           placeholder="備註"

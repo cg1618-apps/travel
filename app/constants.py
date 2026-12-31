@@ -171,3 +171,20 @@ class EntryType(StrEnum):
     SPOT = "spot"
     MEAL = "meal"
     LODGING = "lodging"
+
+
+class MealType(StrEnum):
+    """用餐's 類型: 早餐, 午餐, 下午茶, 晚餐, 消夜, 點心 or 其他."""
+
+    BREAKFAST = "breakfast"
+    LUNCH = "lunch"
+    AFTERNOON_TEA = "afternoon_tea"
+    DINNER = "dinner"
+    LATE_NIGHT = "late_night"
+    SNACK = "snack"
+    OTHER = "other"
+
+
+#: A UTC offset in minutes: UTC-12 to UTC+14. A null one is Taiwan's.
+MIN_UTC_OFFSET, MAX_UTC_OFFSET = -12 * 60, 14 * 60
+TAIPEI_UTC_OFFSET = 8 * 60

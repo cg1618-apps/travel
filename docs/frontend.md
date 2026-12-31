@@ -1,6 +1,6 @@
 # Frontend
 
-Last verified: 2026-11-19
+Last verified: 2026-12-31
 
 **What this is for.** How the React app is laid out, where each kind of thing
 lives, and the decisions a new screen has to follow. The endpoints it calls are
@@ -123,15 +123,22 @@ reads the indexes the other screens already own — `['packing-lists']` and
   (`legsByList`); any other list, the end of its 出發 day in Taipei. A row
   with no end gets no badge.
 - **清單** — those lists, each with its 狀態 badge. Each row links to the
-  list and shows its 出發 (`departureLabel` in `lib/timing.js`, shared with
-  the index) and `已處理 {settled} / {items}`. 所有清單 links to `/lists`.
+  list and shows its date and how far off it is, `12/31 Thu · 今天` (`dateLabel`
+  and `departureLabel` in `lib/timing.js`, shared with the index), then
+  `已處理 {settled} / {items}` in red, or 處理完成 once nothing is 未打包. What is
+  待確認 does not hold that back. 所有清單 links to `/lists`.
 - **行程** — those trips, each with its 狀態 badge, 已結束 when it applies,
   **已準備完成** or **未準備完成** (the `done` flag), and **已買票** or
   **未買票** — nothing for 無需買票 (`readinessBadges` in `lib/trips.js`) —
-  then its date range or 沒有行程段, linking to `/trips/{id}`. The date range
+  then its date range or 沒有行程段 and 今天, `{n} 天後` or, once under way,
+  `第 {n} 天` (`tripCountdown`), linking to `/trips/{id}`. The date range
   counts an entry with one time on that time, and is 沒有行程段 when no entry
   has a time.
-  所有行程 links to `/trips`. There is no current trip and no 目前 badge.
+  所有行程 links to `/trips`.
+- **What is today's has a coloured background** (`--c-today`, one value per
+  theme): a list whose 出發 is today, and a trip whose days include today
+  (`isUnderWay`).
+- There is no current trip and no 目前 badge.
 - **Nothing else, and nothing to add.** Beyond the calendar's marks, 自動保存,
   保存 and 範本, and every create form, belong to `/lists` and `/trips`; the dashboard only links there.
   An empty section says so plainly (目前沒有使用中或未來使用的清單。 /
@@ -165,6 +172,8 @@ no source (空白開始, 不使用範本) clears only a fill.
 ## 打包清單 (`/lists`)
 
 `pages/PackingLists.jsx` shows each tab as a table:
+
+Every tab has **日期**, the date itself, beside **出發**, how far off it is.
 
 - **一般** — each row has `KindControls`: a 狀態 select, a 保存 checkbox and a
   當作範本 button.
@@ -205,7 +214,7 @@ sheet scrolls sideways inside its own box, which then also scrolls vertically
 element sticks to its nearest scroll container, and an `overflow-x` box is one
 whether or not it scrolls vertically.
 
-**刪除模式** on the sheet's toolbar puts a checkbox in place of each row's grip,
+**多選刪除品項** at the right end of the sheet's toolbar puts a checkbox in place of each row's grip,
 with 全選 and 刪除所選（n）, disabled with nothing ticked or while a delete is in
 flight. That opens one `ConfirmDialog` naming every selected item; confirming
 calls `POST /api/packing-lists/{id}/items/bulk-delete`, and a failure shows
@@ -234,7 +243,8 @@ and cannot be dragged — a drop between two visible rows says nothing about
 where the hidden ones go. There is no sorting: the sheet is always in its own
 order.
 
-Two shortcuts onto those same filters sit above the sheet, beside 排序類別.
+Two shortcuts onto those same filters sit above the sheet: the first at the left
+of the line that ends in 排序類別 and 多選刪除品項, the second on a line of its own.
 **未打包 / 未完成 / 全部** sets the 打包狀態 filter to exactly 未打包, or clears
 it; it is read back off that filter (`statusScope`), so it shows neither when the
 header holds any other choice. **打包時機** is the column's four values as chips,
@@ -366,7 +376,7 @@ route, card, trip and leg menus.
 
 `lib/listHeader.js` builds both lines, pure so the day boundaries are tested:
 `未設定日期`, `今天出發`, `明天出發`, `{n} 天後出發`, `已出發 {n} 天`, each
-followed by the date; and progress as `已處理 {s} / {n}`, `{u} 項待確認`,
+followed by the date; and progress as `已處理 {s} / {n}`, `{p} 項待打包`, `{u} 項待確認`,
 `可以出發了`. A list's own date is edited by clicking it. A date that comes from
 a 行程 leg (`departure_source: "trip_leg"`) says so — `由行程設定` — and is not editable here, because it is changed on the leg.
 
@@ -548,15 +558,16 @@ its leg.
   (「台北車站 → 彰化火車站」在範本中連結了「台北去彰化」，請自行連結打包清單。),
   dismissed with 知道了. It travels in the navigation state, which 知道了
   clears, so Back and a reload do not bring a dismissed one back.
-- **Cards.** Each trip is a card linking to `/trips/{id}`: its name,
-  **已準備完成** or **未準備完成** and **已買票** or **未買票** (none for
+- **Cards.** Each trip is a card linking to `/trips/{id}`: its name, a 狀態
+  badge on 一般 trips, **已準備完成** or **未準備完成** and **已買票** or **未買票** (none for
   無需買票, and none at all on a 範本 — `readinessBadges`, as on the
-  dashboard), a 狀態 badge on 一般 trips, then one line per entry in
+  dashboard), under the badges its dates and length, `01/16 – 01/17 · 共 2 天`
+  (`tripDateRange`, `tripLength`), then one line per entry in
   departure order — 起點 → 終點, the Taipei departure (抵達 and the arrival
   when only that is set), the duration when both are set and differ, and 車種
   when there is one (`legSummary` in `lib/trips.js`). A trip with no legs reads 沒有行程段. 保存
   and 自動保存 cards add the first line of 保存備註.
-- **刪除模式** lives on the 自動保存 tab, where old trips pile up. It puts a
+- **多選刪除行程** lives on the 自動保存 tab, where old trips pile up. It puts a
   checkbox on every card, with **全選** and **刪除所選（n）**, which is
   disabled with nothing ticked or while a delete is in flight. That opens one
   `ConfirmDialog` naming every selected trip and saying their legs go with them
@@ -579,9 +590,9 @@ number — reads 找不到這個行程。
   stop a wide card scrolling the page sideways, but `hidden` makes `<main>` a
   scroll container, and a sticky header inside one never sticks to the
   viewport. The name is a cell that cannot be emptied, with a 範本, 保存 or
-  自動保存 badge beside it. Under it `KindControls` — the 狀態 select on a
-  一般 or 自動保存 trip, the 保存 checkbox and 當作範本, none of them on a 範本
-  — then, except on a 範本, **已準備完成** and the ticket status, and on every
+  自動保存 badge beside it. Under it the 狀態 select on a 一般 or 自動保存 trip (`UsageSelect`), at the
+  right end the 保存 checkbox and 當作範本 (`SaveControls`), none of them on a 範本;
+  on the next line, except on a 範本, **已準備完成** and the ticket status; and on every
   trip the **單程 / 來回 / 多日** toggle. A 範本 has **+ 從這份範本建立行程** there
   (`components/CreateFromTemplate.jsx`): a name, already filled from the
   template, and a 出發日期, required when some entry has a departure to move
@@ -622,8 +633,8 @@ number — reads 找不到這個行程。
   deleted, whether or not this trip has any of it (`shapeChange`). Choosing 多日
   on a trip with no time anywhere asks for 第一天的日期 in the same dialog.
 - **目錄** (`trip/Contents`, `tripParts` in `lib/days.js`), on a round trip and a
-  多日 trip: each part's title, or 去程 / Day 1 without one, and its date if it has
-  one. Pressing one scrolls it to just under the header. It is a bar beside the
+  多日 trip: each part's whole title, on as many lines as it takes, or 去程 / Day 1
+  without one, and under it its date if it has one, as `Day 1 · Sat 01/16`. Pressing one scrolls it to just under the header. It is a bar beside the
   entries on a wide screen and a row in the header on a narrow one.
   `useHeightVariable` publishes the header's height, which has no fixed value, as
   `--trip-header-h`.
@@ -634,9 +645,13 @@ number — reads 找不到這個行程。
   ⋯. Under it the times (`formatLegTimes`): the departure, the arrival (the
   clock alone when it is the same Taipei day, `formatArrival`) and the
   duration; the departure alone when that is all there is or the two are the
-  same instant; `– {arrival}` with only an arrival; 未定時間 with neither. ✎
-  opens a date and a time for each end in Taipei time, all optional
+  same instant; `– {arrival}` with only an arrival; 彈性時間 or 未定時間 with neither. ✎
+  opens a date, a time and a UTC offset for each end, all optional
   (`trip/Times.jsx`, `lib/times.js`):
+  - **彈性時間** is a tick that takes the place of both times.
+  - **The UTC offset** starts at UTC+8. Changing the start's changes an end not
+    typed yet too. A time is read on its own clock, and says so when that is not
+    Taiwan's: `09:00 – 13:10 (UTC+9)`.
   - **Choosing the start's date** gives an end with no date the same one. An end
     that has a time stays where it is, and 抵達日期也一起移到 …？ offers to keep it
     the same number of days after: 一起移 or 不移.
@@ -687,6 +702,7 @@ number — reads 找不到這個行程。
   顯示「…」 / 隱藏「…」 item for each optional tick and the code, and
   刪除這段, which asks first and says the entry's 備案 go with it.
 - **備註** is a `TextAreaCell`, and **連結** sits under it.
+- **附加用餐**: the meals attached to the entry, as in `frontend-multi-day.md`.
 - **Packing list.** A linked list shows as `打包清單：{name}`, a link to it; ✎
   opens a select of every list **except templates**, newest `created_at`
   first (`linkChoices` — this order is the picker's alone), each reading
