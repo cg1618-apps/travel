@@ -21,13 +21,15 @@ import {
 } from '../../lib/legTypes'
 import { timesRefused } from '../../lib/entryTypes'
 import { parseWholeNumber } from '../../lib/numbers'
+import { NO_TIMES, startingTimes, timePayload, timesProblem } from '../../lib/times'
 import { samePlaces } from '../../lib/trips'
 import { SelectCell, TextAreaCell, TextCell } from '../Cell'
 import { Combobox } from '../Combobox'
 import { ConfirmDialog } from '../ConfirmDialog'
+import { LinksField } from '../LinkRows'
 import { PriceCell } from '../PriceCell'
 import { Backups, BookingCode, EntryMenu, Field, PackingListLink, Problem } from './parts'
-import { editButton, hasStatus, inputClass, smallButton, timePayload, timeValue } from './shared'
+import { editButton, hasStatus, inputClass, smallButton } from './shared'
 import { EntryTimes, TimesInputs } from './Times'
 
 /** '' stands for no ride type, as SelectCell's convention has it. */
@@ -213,7 +215,7 @@ export function LegCard({
               aria-pressed={leg[tick]}
               onClick={() => patch({ [tick]: !leg[tick] })}
               className={`rounded-md px-3 text-sm ${
-                leg[tick] ? 'bg-brand text-on-brand' : 'bg-surface-2 text-text-muted'
+                leg[tick] ? 'bg-brand text-on-brand' : 'bg-surface-2 text-danger'
               }`}
               style={{ minHeight: 32 }}
             >
@@ -227,6 +229,9 @@ export function LegCard({
       <dl className="m-0 mt-2 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5">
         <Field label="備註">
           <TextAreaCell value={leg.notes} placeholder="—" ariaLabel="備註" onCommit={(notes) => patch({ notes })} />
+        </Field>
+        <Field label="連結">
+          <LinksField links={leg.links} onSave={(links) => patchAsync({ links })} />
         </Field>
       </dl>
 
@@ -250,6 +255,7 @@ export function LegCard({
             <AddLeg
               label="+ 新增備案"
               startFrom={leg}
+              starting={startingTimes(leg, { onDay: Boolean(day) })}
               day={day}
               ticketTypes={ticketTypes}
               onAdd={(payload) => actions.addBackup.mutateAsync({ legId: leg.id, payload })}
@@ -324,15 +330,16 @@ function AddField({ type, field, value, ticketTypes, onChange }) {
 /**
  * + 新增一段 or + 新增備案 (`label`): 類型 first, then only that type's fields,
  * and a 顯示 checkbox for each optional tick and code, starting at the type's
- * default. Times are optional. The booking code and 備註 are filled in on the
- * card. `startFrom`, on + 新增備案, is the entry whose places and departure the
- * form opens with, as they are at that moment. `day` is the day it goes on, on a
+ * default. Times are optional. The booking code, 備註 and 連結 are filled in
+ * on the card. `startFrom`, on + 新增備案, is the entry whose places the form
+ * opens with, and `starting` the times it does, as they are at that moment. `day` is the day it goes on, on a
  * 多日 trip. With `onClose` the form is open from the start, and its owner takes
  * it away.
  */
 export function AddLeg({
   label = '+ 新增一段',
   startFrom = null,
+  starting = NO_TIMES,
   day = null,
   ticketTypes,
   onAdd,
@@ -342,8 +349,8 @@ export function AddLeg({
   const [type, setType] = useState('')
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
-  const [departs, setDeparts] = useState('')
-  const [arrives, setArrives] = useState('')
+  const [departs, setDeparts] = useState(starting.departs)
+  const [arrives, setArrives] = useState(starting.arrives)
   const [values, setValues] = useState({})
   const [flags, setFlags] = useState({})
   const [problem, setProblem] = useState(null)
@@ -353,8 +360,6 @@ export function AddLeg({
     setType('')
     setFrom('')
     setTo('')
-    setDeparts('')
-    setArrives('')
     setValues({})
     setFlags({})
     setProblem(null)
@@ -366,8 +371,9 @@ export function AddLeg({
     if (startFrom) {
       setFrom(startFrom.from_place)
       setTo(startFrom.to_place)
-      setDeparts(timeValue(startFrom.departs_at))
     }
+    setDeparts(starting.departs)
+    setArrives(starting.arrives)
     setOpen(true)
   }
 
@@ -378,6 +384,11 @@ export function AddLeg({
 
   const submit = async () => {
     if (!ready) return
+    const unfinished = timesProblem(departs, arrives)
+    if (unfinished) {
+      setProblem(unfinished)
+      return
+    }
     const payload = {
       transport_type: type,
       from_place: from.trim(),

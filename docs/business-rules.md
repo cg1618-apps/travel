@@ -196,7 +196,9 @@ four arrays, and the screens show them as they come rather than filtering them
 again, so no row can fall between two screens.
 
 **Every shelf but 自動保存 is newest `created_at` first, then highest `id`** —
-lists and trips alike; trips are not ordered by their legs' dates. 自動保存 is
+lists and trips alike; trips are not ordered by their legs' dates. **一般 lists
+are first ordered by 出發**: the soonest effective departure date first, lists
+with none last, and that order only among lists that tie. 自動保存 is
 newest `auto_saved_at` first, the reverse of the order its slots are dropped in.
 The leg picker orders by `created_at` too, on the client (`frontend.md`).
 
@@ -224,7 +226,7 @@ resets**, as with a packing list.
 
 | Carries | Resets |
 | --- | --- |
-| trip `notes` (unless the request sends its own), `shape`, `outbound_title`, `outbound_notes`, `return_title`, `return_notes`; the days, with their titles and remarks; each leg's `entry_type`, day and `position`, `from_place`, `to_place`, `place`, `companions`, `room_type`, `transport_type`, `direction`, `ride_type`, `section`, the four `has_*` switches, `service`, `service_number`, `price`, `ticket_type`, `notes`, its times, shifted, and its backups, copied the same way | trip `ticket_status` → `not_bought`, `done` → `false`; each leg's and backup's `booked`, `paid`, `collected` → `false`; `booking_code`, `seat`, `room_number`, `packing_list_id` → null |
+| trip `notes` (unless the request sends its own), its links, `shape`, `outbound_title`, `outbound_notes`, `return_title`, `return_notes`; the days, with their titles and remarks; each leg's `entry_type`, day and `position`, `from_place`, `to_place`, `place`, `companions`, `room_type`, `transport_type`, `direction`, `ride_type`, `section`, the four `has_*` switches, `service`, `service_number`, `price`, `ticket_type`, `content`, `notes`, its links, its times, shifted, and its backups, copied the same way | trip `ticket_status` → `not_bought`, `done` → `false`; each leg's and backup's `booked`, `paid`, `collected` → `false`; `booking_code`, `seat`, `room_number`, `packing_list_id` → null |
 
 The name and `kind` come from the request. The source's own `kind`, `usage`,
 `archive_note` and `visibility` are not copied, so a copy of a template is a
@@ -342,36 +344,45 @@ section below.
   overall `name` and `notes`. An entry created or moved
   without a `section` goes to 去程, and `PATCH section` moves one between the
   two.
-- **Switching to round trip** puts every entry with no section in 去程.
-- **Switching back to one-way is refused** while any entry is in 回程 or
-  `return_title` or `return_notes` has text: they would be hidden, which reads
-  as lost. Move or delete them first; clearing them in the same request counts.
-  On success every `section` becomes null; `outbound_title` and
-  `outbound_notes` are kept but not shown, and come back with the round trip.
-- **Turning into 多日** puts every entry on a day by date, from the earliest
-  entry's day to the last one's; entries with no time go at the end of Day 1.
-  `start_date` must be sent only when no entry has a time, and one sent when
-  they do then moves the whole trip to it. Refused past 60 days, and from a round
-  trip while either section has a title or remark, which would be hidden.
-- **Leaving 多日** is refused while the trip has a spot or a sleep, or any day has
-  a title or remark. Otherwise the days go, the entries keep their times, and on
-  a round trip they are all in 去程.
+**Changing the shape moves every entry to where the new shape keeps it, and
+deletes only what the new shape has no room for.** 交通 fits every shape and is
+never deleted.
+
+| From → to | What moves | What is deleted |
+| --- | --- | --- |
+| 單程 → 來回 | Every entry goes to 去程. | — |
+| 單程 → 多日 | Entries go to the day of their date. | — |
+| 來回 → 多日 | 去程 is Day 1 and 回程 the day it is really on; each day takes its part's title and remark. | — |
+| 來回 → 單程 | Every entry goes to the one list. | Both parts' titles and remarks. |
+| 多日 → 來回 | Day 1's 交通 goes to 去程 and every later day's to 回程, with the later days' titles joined by ` / ` and remarks by line. | 景點, 用餐, 住宿, and their 備案. |
+| 多日 → 單程 | Every 交通 goes to the one list. | The same, and the days' titles and remarks. |
+
+- **A change that would delete something is refused until it is confirmed**, and
+  the refusal says what would go. The page asks before every change of shape, in
+  red for the three rows above that delete.
+- **Which day 回程 is.** The day of its earliest entry, with empty days between.
+  With no dated entry it is the day after 去程's last, so Day 2 of a day trip
+  out. When only 回程 is dated, 去程 is the day before it. When both are on one
+  day, that day holds both, titles joined by ` / ` and remarks by line.
+- An entry with no time goes at the end of its part's day.
+- `start_date` is used, and required, only when no entry has a time.
+- More than 60 days is refused.
 
 ## Days: multi-day trips
 
 A 多日 trip has 1 to 60 days, each with an optional title and remark, and every
 entry is on one. The rules are `app/services/domain/trip_days.py`.
 
-**An entry is 交通, 景點 or 住宿** (`entry_type`), fixed once created. 景點 and
-住宿 exist only here.
+**An entry is 交通, 景點, 用餐 or 住宿** (`entry_type`), fixed once created. All but
+交通 exist only here. 用餐 is 景點 under another name: the same fields and rules.
 
 | Kind | Has, besides its times, 備註, packing list and 備案 |
 | --- | --- |
 | `transport` | Everything under "Trip entries and their types". |
-| `spot` | `place` (required), `companions`. |
+| `spot`, `meal` | `place` (required), `content` (內容), `companions`. |
 | `lodging` | `place` (required), `room_type`, `room_number`, `companions`, `price`, `booking_code`. |
 
-A field of another kind is refused. Spots and sleeps have no ticks, so they never
+A field of another kind is refused. Spots, meals and sleeps have no ticks, so they never
 keep a trip from ready. Their start and end are each optional and neither is
 filled from the other.
 
@@ -398,6 +409,13 @@ filled from the other.
 - Deleting a day deletes its entries. The last day cannot be deleted.
 - The trip starts at Day 1, for the dashboard and for a copy.
 
+## Links (連結)
+
+**A packing list, a trip, and every entry and backup has any number of links**, in
+order, each a URL with an optional title. They are written as one whole list, as a
+筆記's are. A copy of a trip carries them; a copy of a list does not, as it does
+not carry the list's 備註.
+
 ## Backups (備案)
 
 **An entry can have any number of backups**, each a full entry of its own — a
@@ -420,7 +438,7 @@ per-type rules (`trip_leg.backup_of_id` names the entry it stands in for).
   deleting a backup leaves its entry. A copy carries them, as in "Copying a trip".
 - **Any backup can become the main option** (設為主要), and the entry's option
   then becomes that backup. Everything about the option goes with it: places,
-  times, type, fields, ticks, switches, booking code and remark. What stays is
+  times, type, fields, ticks, switches, booking code, remark and links. What stays is
   what describes the journey rather than one way of making it, the section or day and
   the linked packing list, so a list's date follows the newly chosen option. The
   trip's other backups stay as they are. Doing it again swaps back. What was
@@ -504,11 +522,13 @@ report which one applied as `departure_source`.
 `location` fields of an item and the `ticket_type` of a trip leg, learned from
 what gets typed. An item or leg may always carry a value that is not among
 them. They are learned rather than curated, so autocomplete is useful from the
-first item instead of after a seeding pass; a small screen (選項) renames,
-reorders and prunes them.
+first item instead of after a seeding pass; a small screen (選項) adds,
+renames and prunes them.
 
 - **Saving an item records its `category`, `bag` and `location`**, and saving a
   leg its `ticket_type`, as options, if they are not already there.
+- **One can be added by hand** before anything uses it. A blank one, or one its
+  kind already has, is refused.
 - **Renaming an option rewrites every row using the old value** (items, or legs
   for `ticket_type`), because the row holds the text itself — a rename that
   touched only the option row would leave the screen showing both spellings.
@@ -525,7 +545,7 @@ and a bag. They are different facts.
 
 `need` says why an item is on the list, and is null where the question does
 not apply. **A new item starts at `bring`** unless it says otherwise, from any
-of the sheet, the checklist or the API; null is still a choice (— on the
+of the sheet or the API; null is still a choice (— on the
 sheet). The default is the API's and the sheet's, not the database's, so an item
 that already had null keeps it, and the import and the restore store what they
 read. `bring` is already owned and taken from the item's `location`; `buy`

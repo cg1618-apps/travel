@@ -62,16 +62,6 @@ export function moveInGroup(groups, groupKey, from, to) {
   })
 }
 
-/** Consecutive items sharing a category and name, as one heading each. */
-export function groupForChecklist(items) {
-  const groups = []
-  for (const { item, showName } of groupRuns(inGroupOrder(items))) {
-    if (showName) groups.push({ key: item.id, name: item.name, items: [item] })
-    else groups[groups.length - 1].items.push(item)
-  }
-  return groups
-}
-
 /**
  * Notes and transport routes, by `group_name`: the same convention as a
  * list's 類別 - a group's rows adjacent in `position`, a group placed by its

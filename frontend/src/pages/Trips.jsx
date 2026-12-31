@@ -28,6 +28,7 @@ const INDEX = ['trips', 'index']
 const inputClass = 'rounded-md border border-border bg-canvas px-2 py-1.5 text-sm text-text min-w-0'
 const smallButton = 'rounded-md border border-border-strong px-3 text-sm text-text-muted'
 const badge = 'shrink-0 rounded-sm bg-surface-2 px-2 text-xs font-normal text-text-muted'
+const missingBadge = 'shrink-0 rounded-sm bg-surface-2 px-2 text-xs font-normal text-danger'
 
 const EMPTY = {
   free: '目前沒有一般行程。按「+ 新增行程」開始。',
@@ -196,8 +197,8 @@ function TripCard({ trip, selecting, selected, onToggle }) {
         <span className="flex items-center justify-between gap-2">
           <span className="min-w-0 font-semibold">{trip.name}</span>
           <span className="flex shrink-0 gap-1">
-            {readinessBadges(trip).map((label) => (
-              <span key={label} className={badge}>
+            {readinessBadges(trip).map(({ label, missing }) => (
+              <span key={label} className={missing ? missingBadge : badge}>
                 {label}
               </span>
             ))}

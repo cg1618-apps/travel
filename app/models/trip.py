@@ -30,7 +30,7 @@ from app.models.base import KindMixin, TimestampMixin, in_clause, kind_constrain
 
 
 def _default_transport_type(context) -> str | None:
-    """`other` for transport, nothing for a spot or a sleep, which has none."""
+    """`other` for transport, nothing for any other entry, which has none."""
     entry_type = context.get_current_parameters().get("entry_type")
     return TransportType.OTHER if entry_type in (None, EntryType.TRANSPORT) else None
 
@@ -108,11 +108,19 @@ class Trip(Base, TimestampMixin, KindMixin):
     )
     #: Day 1's date, a Taipei calendar day. Set exactly on a multi-day trip.
     start_date: Mapped[date | None] = mapped_column(Date, nullable=True)
-    #: The 去程 pair is kept, but not shown, when the trip is one-way.
+    #: Round trips only: any other shape clears them (`domain.trip.apply_shape`).
     outbound_title: Mapped[str | None] = mapped_column(String, nullable=True)
     outbound_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     return_title: Mapped[str | None] = mapped_column(String, nullable=True)
     return_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    #: 連結, under the overall 備註.
+    links = relationship(
+        "TripLink",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="TripLink.position",
+    )
 
     #: Empty unless the trip is multi-day.
     days = relationship(
@@ -170,7 +178,7 @@ class TripDay(Base, TimestampMixin):
 
 class TripLeg(Base, TimestampMixin):
     """One entry of a trip: transport (一段, the sheet's This time row), or on a
-    multi-day trip also a spot or a sleep. The table and the API paths keep the
+    multi-day trip also a spot, a meal or a sleep. The table and the API paths keep the
     older name, leg."""
 
     __tablename__ = "trip_leg"
@@ -208,8 +216,12 @@ class TripLeg(Base, TimestampMixin):
             name="ck_trip_leg_room_only_on_lodging",
         ),
         CheckConstraint(
-            "entry_type <> 'spot' OR (price IS NULL AND booking_code IS NULL)",
+            "entry_type NOT IN ('spot', 'meal') OR (price IS NULL AND booking_code IS NULL)",
             name="ck_trip_leg_spot_has_no_booking",
+        ),
+        CheckConstraint(
+            "entry_type IN ('spot', 'meal') OR content IS NULL",
+            name="ck_trip_leg_content_only_on_spot_or_meal",
         ),
         CheckConstraint(
             "(day_id IS NULL) = (position IS NULL)", name="ck_trip_leg_position_iff_day"
@@ -238,7 +250,7 @@ class TripLeg(Base, TimestampMixin):
         nullable=True,
         index=True,
     )
-    #: 交通, 景點 or 住宿. Fixed once created.
+    #: 交通, 景點, 用餐 or 住宿. Fixed once created.
     entry_type: Mapped[str] = mapped_column(
         String, nullable=False, default=EntryType.TRANSPORT, server_default=EntryType.TRANSPORT
     )
@@ -251,11 +263,13 @@ class TripLeg(Base, TimestampMixin):
     )
     #: Its place in the day. Set exactly when `day_id` is.
     position: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    #: Transport goes between two places; a spot or a sleep is at one.
+    #: Transport goes between two places; anything else is at one.
     from_place: Mapped[str | None] = mapped_column(String, nullable=True)
     to_place: Mapped[str | None] = mapped_column(String, nullable=True)
     place: Mapped[str | None] = mapped_column(String, nullable=True)
-    #: 同行, free text. Spots and sleeps only.
+    #: 內容, what is done or eaten there. Spots and meals only.
+    content: Mapped[str | None] = mapped_column(Text, nullable=True)
+    #: 同行, free text. Anything but transport.
     companions: Mapped[str | None] = mapped_column(String, nullable=True)
     #: 房型 and 房號. Sleeps only.
     room_type: Mapped[str | None] = mapped_column(String, nullable=True)
@@ -313,6 +327,13 @@ class TripLeg(Base, TimestampMixin):
     trip = relationship("Trip", back_populates="legs")
     day = relationship("TripDay")
     packing_list = relationship("PackingList", back_populates="trip_leg")
+    #: 連結, under 備註. They belong to the option, so a promotion swaps them.
+    links = relationship(
+        "TripLegLink",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="TripLegLink.position",
+    )
     backups = relationship(
         "TripLeg",
         cascade="all",

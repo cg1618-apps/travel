@@ -1,14 +1,4 @@
-import {
-  addDays,
-  dayHeading,
-  daySummary,
-  endDayChoices,
-  entriesOf,
-  formatDayTimes,
-  keepsTimeOrder,
-  laterNights,
-  moved,
-} from './days'
+import { addDays, dayHeading, daySummary, endDayChoices, entriesOf, formatDayTimes, keepsTimeOrder, laterNights, moved, nextStart, tripParts } from './days'
 
 const at = (day, clock) => `2026-12-${day}T${clock}:00+08:00`
 const entry = (id, fields = {}) => ({
@@ -75,4 +65,50 @@ it('repeats a sleep on its later nights, not on the day it ends', () => {
   })
   const trip = { days: DAYS, legs: [hotel, entry(2, { arrives_at: '2027-01-01T11:00:00+08:00' })] }
   expect(DAYS.map((day) => laterNights(trip, day).map((n) => n.night))).toEqual([[], [2], []])
+})
+
+describe('nextStart', () => {
+  const at = (date, clock) => `2026-12-${date}T${clock}:00+08:00`
+  const days = [{ id: 1, date: '2026-12-20' }, { id: 2, date: '2026-12-21' }]
+  const leg = (id, day_id, position, departs_at, arrives_at) => ({ id, day_id, position, departs_at, arrives_at })
+  const train = leg(1, 1, 0, at(20, '09:00'), at(20, '10:00'))
+  const museum = leg(2, 1, 1, null, null)
+  const hotel = leg(3, 1, 2, at(20, '18:00'), at(21, '11:00'))
+
+  it('is the last end on the day', () => {
+    const lunch = leg(4, 1, 1, at(20, '12:00'), at(20, '13:00'))
+    expect(nextStart({ legs: [train, lunch, museum] }, days[0])).toBe(at(20, '13:00'))
+  })
+  it('counts an entry that ends on a later day from its start', () => {
+    expect(nextStart({ legs: [train, museum, hotel] }, days[0])).toBe(at(20, '18:00'))
+  })
+  it('looks only at what is above an entry it goes below', () => {
+    expect(nextStart({ legs: [train, museum, hotel] }, days[0], museum)).toBe(at(20, '10:00'))
+  })
+  it('takes the checkout of an earlier sleep on a day with no times', () => {
+    expect(nextStart({ legs: [train, hotel] }, days[1])).toBe(at(21, '11:00'))
+    expect(nextStart({ legs: [train] }, days[1])).toBeNull()
+  })
+})
+
+describe('tripParts', () => {
+  it('names a day or a part by its title, else by what it is, with its date', () => {
+    const days = [
+      { id: 7, position: 0, date: '2026-12-20', title: '抵達' },
+      { id: 8, position: 1, date: '2026-12-21', title: null },
+    ]
+    expect(tripParts({ shape: 'multi_day', days, legs: [] })).toEqual([
+      { key: 7, title: '抵達', date: 'Sun 12/20' },
+      { key: 8, title: 'Day 2', date: 'Mon 12/21' },
+    ])
+    const legs = [{ section: 'return', departs_at: '2026-12-22T09:00:00+08:00', arrives_at: null }]
+    const round = { shape: 'round_trip', outbound_title: '去東京', return_title: null, legs }
+    expect(tripParts(round)).toEqual([
+      { key: 'outbound', title: '去東京', date: null },
+      { key: 'return', title: '回程', date: '12/22' },
+    ])
+  })
+  it('is empty on a one-way trip', () => {
+    expect(tripParts({ shape: 'one_way', legs: [] })).toEqual([])
+  })
 })

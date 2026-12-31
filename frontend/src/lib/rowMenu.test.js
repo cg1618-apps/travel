@@ -42,17 +42,17 @@ describe('rowActions', () => {
   it('adds a variant of the row and hands the whole row to delete, last and marked danger', () => {
     const h = handlers()
     const actions = rowActions(item(), h)
-    expect(actions.map((a) => a.label)).toEqual(['設為不需打包', '新增變化', '刪除'])
+    expect(actions.at(-1).label).toBe('刪除')
     actions[1].onSelect()
     expect(h.onAddVariant).toHaveBeenCalledWith(expect.objectContaining({ id: 7 }))
-    expect(actions[2].danger).toBe(true)
-    actions[2].onSelect()
+    expect(actions.at(-1).danger).toBe(true)
+    actions.at(-1).onSelect()
     expect(h.onDelete).toHaveBeenCalledWith(expect.objectContaining({ id: 7, name: '鑰匙' }))
   })
 
-  it('adds the three Double Check states only when asked, marking the current one', () => {
+  it('offers the three Double Check states, marking the current one', () => {
     const h = handlers()
-    const actions = rowActions(item({ needs_double_check: true }), { ...h, withChecks: true })
+    const actions = rowActions(item({ needs_double_check: true }), h)
     expect(actions.map((a) => a.label)).toEqual([
       '設為不需打包',
       '新增變化',

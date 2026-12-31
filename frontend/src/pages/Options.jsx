@@ -1,6 +1,6 @@
 /**
  * The remembered values for every label kind — category, bag, location and
- * ticket type: rename, prune.
+ * ticket type: add, rename, prune.
  *
  * Renaming says how many items it will rewrite before it does, because these
  * are suggestions rather than references and a rename is a bulk edit of real
@@ -107,11 +107,61 @@ function KindTabs({ active, counts, onSelect }) {
   )
 }
 
-function OptionPanel({ options, onRename, onDelete }) {
+/** A value before anything uses it. One that is already there is refused here,
+ * and by the server's 409. */
+function AddOption({ kind, options, onAdd }) {
+  const [value, setValue] = useState('')
+  const [problem, setProblem] = useState(null)
+  const label = LABEL_KIND_LABELS[kind]
+  const submit = async (event) => {
+    event.preventDefault()
+    const next = value.trim()
+    if (!next) return
+    if (options.some((row) => row.value === next)) {
+      setProblem(`已經有「${next}」了。`)
+      return
+    }
+    try {
+      await onAdd({ kind, value: next })
+      setValue('')
+      setProblem(null)
+    } catch (caught) {
+      setProblem(caught.status === 409 ? `已經有「${next}」了。` : '新增失敗，請再試一次。')
+    }
+  }
+  return (
+    <form onSubmit={submit} className="border-b border-border px-4 py-3">
+      <div className="flex items-center gap-2">
+        <input
+          value={value}
+          onChange={(event) => setValue(event.target.value)}
+          aria-label={`新增${label}`}
+          placeholder={`新增${label}…`}
+          className="min-w-0 flex-1 rounded-md border border-border bg-canvas px-3 py-2 text-base"
+        />
+        <button
+          type="submit"
+          disabled={!value.trim()}
+          className="rounded-md bg-brand px-3 text-sm text-on-brand disabled:opacity-40"
+        >
+          新增
+        </button>
+      </div>
+      {problem && (
+        <p role="alert" className="m-0 mt-1 text-xs text-danger">
+          {problem}
+        </p>
+      )}
+    </form>
+  )
+}
+
+function OptionPanel({ kind, options, onAdd, onRename, onDelete }) {
   return (
     <div role="tabpanel" className="bg-surface">
+      <AddOption kind={kind} options={options} onAdd={onAdd} />
       {options.length === 0 ? (
-        <EmptyState>還沒有記下任何值。輸入過一次，它就會出現在這裡。</EmptyState>
+        <EmptyState>還沒有任何值。在上面新增，或在清單、行程裡輸入過一次，它就會出現在這裡。</EmptyState>
       ) : (
         <ul className="m-0 list-none border-b border-border p-0">
           {options.map((option) => (
@@ -139,6 +189,11 @@ export default function Options() {
   // Item queries are invalidated too: a rename rewrites the items themselves,
   // so a list left in the cache would still show the old spelling.
   const invalidate = [KEY, ['packing-list'], ['packing-lists']]
+
+  const add = useApiMutation({
+    invalidate: [KEY],
+    mutationFn: (payload) => send(endpoints.labelOptions.index(), 'POST', payload),
+  })
 
   const rename = useApiMutation({
     invalidate,
@@ -176,7 +231,7 @@ export default function Options() {
         </Link>
         <h1 className="mt-2 mb-1 text-xl font-semibold">常用選項</h1>
         <p className="m-0 text-sm text-text-faint">
-          類別、包包、取得地點和車票類型的建議值，從你輸入過的內容記下來。移除建議值不會動到任何資料。
+          類別、包包、取得地點和車票類型的建議值，輸入過的內容會自動記下來，也可以在這裡新增、改名或移除。移除建議值不會動到任何資料。
         </p>
       </div>
 
@@ -193,7 +248,9 @@ export default function Options() {
       />
       <OptionPanel
         key={active}
+        kind={active}
         options={ofActive}
+        onAdd={add.mutateAsync}
         onRename={onRename}
         onDelete={(option) => remove.mutate(option.id)}
       />

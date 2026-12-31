@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
 import {
-  fillArrival,
   copyStart,
   firstLine,
   formatArrival,
@@ -47,13 +46,6 @@ describe('formatLegTimes', () => {
   it('marks an arrival with no departure, and is null with neither', () => {
     expect(formatLegTimes({ departs_at: null, arrives_at: a })).toBe('– Thu 09/24 20:59')
     expect(formatLegTimes({ departs_at: null, arrives_at: null })).toBeNull()
-  })
-})
-
-describe('fillArrival', () => {
-  it('fills an empty arrival with the departure and keeps a set one', () => {
-    expect(fillArrival('2026-09-24T18:06', '')).toBe('2026-09-24T18:06')
-    expect(fillArrival('2026-09-24T18:06', '2026-09-24T20:00')).toBe('2026-09-24T20:00')
   })
 })
 
@@ -247,11 +239,11 @@ describe('legSummary', () => {
 describe('readinessBadges', () => {
   it('says 已準備完成 or 未準備完成, then the tickets unless none are needed', () => {
     expect(readinessBadges({ kind: 'free', done: true, ticket_status: 'bought' }))
-      .toEqual(['已準備完成', '已買票'])
+      .toEqual([{ label: '已準備完成', missing: false }, { label: '已買票', missing: false }])
     expect(readinessBadges({ kind: 'saved', done: false, ticket_status: 'not_bought' }))
-      .toEqual(['未準備完成', '未買票'])
+      .toEqual([{ label: '未準備完成', missing: true }, { label: '未買票', missing: true }])
     expect(readinessBadges({ kind: 'free', done: false, ticket_status: 'not_needed' }))
-      .toEqual(['未準備完成'])
+      .toEqual([{ label: '未準備完成', missing: true }])
   })
   it('gives a template none', () => {
     expect(readinessBadges({ kind: 'template', done: false, ticket_status: 'not_bought' })).toEqual([])

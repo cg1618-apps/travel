@@ -6,7 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.constants import Kind, Leg, Usage
-from app.schemas.base import NonNullableUpdate
+from app.schemas.base import NonNullableUpdate, NoteLinkFields, NoteLinkResponse
 from app.schemas.packing_item import PackingItemResponse
 
 
@@ -25,6 +25,8 @@ class PackingListCreate(PackingListBase):
     #: can be refused by the 自動保存 queue, since a new list is never past.
     kind: Literal["free", "template"] = "free"
 
+    links: list[NoteLinkFields] = []
+
     #: Copy the items of an existing list, of any kind.
     copy_from_id: int | None = None
 
@@ -32,7 +34,7 @@ class PackingListCreate(PackingListBase):
 class PackingListUpdate(NonNullableUpdate):
     # `evict_confirmed` is not a column, and is a plain bool, so it needs no
     # entry: pydantic already refuses null for it.
-    non_nullable = ("name", "kind", "usage")
+    non_nullable = ("name", "kind", "usage", "links")
 
     name: str | None = Field(default=None, min_length=1)
     departure_at: date | None = None
@@ -43,6 +45,8 @@ class PackingListUpdate(NonNullableUpdate):
     pair_id: str | None = None
     notes: str | None = None
     archive_note: str | None = None
+    #: Replaces the whole list; its order is the links' order.
+    links: list[NoteLinkFields] | None = None
     #: Acknowledges that 過去使用 may drop the oldest 自動保存 slot. The first
     #: attempt is expected to arrive without it and be refused; that refusal
     #: is the only place the caller learns what would go.
@@ -72,7 +76,7 @@ class PackingListFields(BaseModel):
     pair_id: str | None
     notes: str | None
     archive_note: str | None
-    #: Every shelf but 自動保存 is ordered by it, and the leg picker shows it.
+    #: The shelves are ordered by it, and the leg picker shows it.
     created_at: datetime
 
 
@@ -89,6 +93,7 @@ class PackingListSummary(PackingListFields):
 
 
 class PackingListResponse(PackingListFields):
+    links: list[NoteLinkResponse] = []
     items: list[PackingItemResponse] = []
 
 
@@ -103,8 +108,9 @@ class PackingListIndex(BaseModel):
     usage is changed, so this costs no extra request.
     """
 
-    #: 一般 lists that are not 過去使用, each with its `usage`. Every shelf
-    #: but 自動保存 is newest `created_at` first, then highest `id`.
+    #: 一般 lists that are not 過去使用, each with its `usage`. Soonest
+    #: `departure_at` first, undated last; then as `saved` and `templates`,
+    #: newest `created_at` first and highest `id`.
     free: list[PackingListSummary]
     #: 自動保存: 一般 and 過去使用, newest `auto_saved_at` first.
     auto_saved: list[PackingListSummary]

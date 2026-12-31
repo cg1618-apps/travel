@@ -1,16 +1,9 @@
 /**
- * One packing list, in one of two views.
- *
- * **表格** (the sheet) is where a list is planned: every column visible, every
- * cell editable where it sits. **清單** (the checklist) is where it is worked
- * through on a phone: a tick and a name.
- *
- * The switch names two whole views rather than an axis to group by. The screen
- * this replaced offered "When / Category / Bag", which is a question about the
- * data model, asked of someone who wants to pack a bag.
+ * One packing list, as the sheet: every column visible, every cell editable
+ * where it sits.
  *
  * The header carries the list's 狀態, 保存 and 當作範本, the same controls as
- * its row on /lists, with 備註 and - where it matters - 保存備註 beneath. A
+ * its row on /lists, with 備註, 連結 and - where it matters - 保存備註 beneath. A
  * 範本's carries + 從這份範本建立清單, so starting a list from it needs no trip
  * back to the index.
  */
@@ -21,21 +14,20 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 
 import { endpoints } from '../api/endpoints'
 import { TextAreaCell, TextCell } from '../components/Cell'
-import { Checklist } from '../components/Checklist'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { CreateFromTemplate } from '../components/CreateFromTemplate'
 import { DeleteMenu } from '../components/DeleteMenu'
 import { EvictDialog } from '../components/EvictDialog'
 import { Grid } from '../components/Grid'
 import { KindControls } from '../components/KindControls'
+import { LinksField } from '../components/LinkRows'
 import { ErrorState, LoadingState } from '../components/States'
 import { send, useApiMutation, useApiQuery } from '../hooks/useApiQuery'
 import { required } from '../lib/cells'
+import { mostUsedLocation } from '../lib/drafts'
 import { AUTO_SAVE_LIMIT, badgeFor, isAutoSaved } from '../lib/kinds'
 import { leavingText, progressParts } from '../lib/listHeader'
 import { itemTitle } from '../lib/rowMenu'
-
-const VIEW_STORAGE_KEY = 'travel.packing.view'
 
 const badge = 'shrink-0 rounded-sm bg-surface-2 px-2 text-xs text-text-muted'
 
@@ -46,20 +38,6 @@ const DELETE_BODY =
   '這份清單和它所有的項目都會一起刪除。連結到它的行程段會保留，只是不再連結清單。'
 
 const ITEM_DELETE_BODY = '這個項目會從清單上刪除。'
-
-function initialView() {
-  // Remembered per viewer; a phone-width first visit starts on the checklist,
-  // because a sheet on a 375px screen is a horizontal scroll bar.
-  try {
-    const stored = localStorage.getItem(VIEW_STORAGE_KEY)
-    if (stored === 'sheet' || stored === 'checklist') return stored
-  } catch {
-    // Private windows and blocked site data both throw here.
-  }
-  return typeof window !== 'undefined' && window.innerWidth < 720
-    ? 'checklist'
-    : 'sheet'
-}
 
 function Progress({ items }) {
   const parts = progressParts(items)
@@ -124,7 +102,6 @@ export default function PackingList() {
   const list = useApiQuery(key, endpoints.packingLists.detail(listId))
   const options = useApiQuery(['label-options'], endpoints.labelOptions.index())
 
-  const [view, setView] = useState(initialView)
   const [confirmingReset, setConfirmingReset] = useState(false)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   // The item whose 刪除 is waiting on a yes.
@@ -223,31 +200,12 @@ export default function PackingList() {
     onSuccess: () => navigate('/lists'),
   })
 
-  const chooseView = (next) => {
-    setView(next)
-    try {
-      localStorage.setItem(VIEW_STORAGE_KEY, next)
-    } catch {
-      // Not worth failing a render over.
-    }
-  }
-
   if (list.isLoading) return <LoadingState label="載入清單中…" />
   if (list.isError) return <ErrorState error={list.error} onRetry={list.refetch} />
 
   const items = list.data.items
   const values = (kind) =>
     (options.data || []).filter((row) => row.kind === kind).map((row) => row.value)
-
-  const handlers = {
-    onPatch: (id, changes) => patch.mutate({ id, changes }),
-    onDelete: (item) => setDeletingItem(item),
-    onAdd: (name) => add.mutate({ name }),
-    // A variant lands directly under the row it came from, carrying its
-    // category and name — the sheet then blanks both, so it reads as one item.
-    onAddVariant: (item) =>
-      add.mutate({ name: item.name, category: item.category, after_id: item.id }),
-  }
 
   return (
     <main className="mx-auto max-w-6xl pb-16">
@@ -269,25 +227,6 @@ export default function PackingList() {
               menuLabel={`${list.data.name} 的選單`}
               onSelect={() => setConfirmingDelete(true)}
             />
-          </div>
-          <div className="flex gap-1 rounded-md border border-border p-0.5">
-            {[
-              ['sheet', '表格'],
-              ['checklist', '清單'],
-            ].map(([value, label]) => (
-              <button
-                key={value}
-                type="button"
-                onClick={() => chooseView(value)}
-                aria-pressed={view === value}
-                className={`rounded-sm px-3 text-sm ${
-                  view === value ? 'bg-brand text-on-brand' : 'text-text-muted'
-                }`}
-                style={{ minHeight: 36 }}
-              >
-                {label}
-              </button>
-            ))}
           </div>
         </div>
         <Departure
@@ -318,6 +257,10 @@ export default function PackingList() {
           ariaLabel="備註"
           onCommit={(notes) => patchList.mutate({ notes })}
         />
+        <LinksField
+          links={list.data.links}
+          onSave={(links) => patchList.mutateAsync({ links })}
+        />
         {(list.data.kind === 'saved' || isAutoSaved(list.data) || list.data.archive_note) && (
           <TextAreaCell
             value={list.data.archive_note}
@@ -342,29 +285,35 @@ export default function PackingList() {
       </div>
 
       <div className="mt-4">
-        {view === 'sheet' ? (
-          <>
-            {(addMany.isError || reorder.isError) && (
-              <p role="alert" className="mx-4 mb-2 text-sm text-danger">
-                {addMany.isError ? '新增失敗，輸入的列還在，請再試一次。' : '排序沒有儲存，已還原。'}
-              </p>
-            )}
-            <Grid
-              items={items}
-              categories={values('category')}
-              locations={values('location')}
-              adding={addMany.isPending}
-              onAddMany={(rows) => addMany.mutateAsync(rows)}
-              onReorder={reorder.mutate}
-              deleting={bulkRemove.isPending}
-              deleteFailed={bulkRemove.isError}
-              onBulkDelete={(ids, onSuccess) => bulkRemove.mutate(ids, { onSuccess })}
-              {...handlers}
-            />
-          </>
-        ) : (
-          <Checklist items={items} {...handlers} />
+        {(addMany.isError || reorder.isError) && (
+          <p role="alert" className="mx-4 mb-2 text-sm text-danger">
+            {addMany.isError ? '新增失敗，輸入的列還在，請再試一次。' : '排序沒有儲存，已還原。'}
+          </p>
         )}
+        <Grid
+          items={items}
+          categories={values('category')}
+          locations={values('location')}
+          adding={addMany.isPending}
+          onAddMany={(rows) => addMany.mutateAsync(rows)}
+          onReorder={reorder.mutate}
+          deleting={bulkRemove.isPending}
+          deleteFailed={bulkRemove.isError}
+          onBulkDelete={(ids, onSuccess) => bulkRemove.mutate(ids, { onSuccess })}
+          onPatch={(id, changes) => patch.mutate({ id, changes })}
+          onDelete={setDeletingItem}
+          // A variant lands directly under the row it came from, carrying its
+          // category and name — the sheet then blanks both, so it reads as one
+          // item - and the 取得地點 any new row starts with.
+          onAddVariant={(item) =>
+            add.mutate({
+              name: item.name,
+              category: item.category,
+              location: mostUsedLocation(items) || null,
+              after_id: item.id,
+            })
+          }
+        />
       </div>
 
       {confirmingReset && (

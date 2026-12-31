@@ -88,15 +88,19 @@ removed.
 `archive_note` accept it and clear. `evict_confirmed` is not a column but a
 plain boolean, and refuses `null` the same way.
 
+**`links`** is 連結, `[{"url", "title"}]` in order, on a list's responses and
+accepted by its `POST` and `PATCH`; a `PATCH` replaces the whole list and refuses
+`null`. A copy made with `copy_from_id` does not carry them.
+
 ### The index
 
 `GET /api/packing-lists` returns five fields, all arrays of list summaries.
-Every list is on exactly one of the four shelves, and every shelf but
-`auto_saved` is newest `created_at` first, then highest `id`:
+Every list is on exactly one of the four shelves. `saved` and `templates` are
+newest `created_at` first, then highest `id`:
 
 | Field | What is in it |
 | --- | --- |
-| `free` | 一般 lists that are not 過去使用, each with its `usage`. |
+| `free` | 一般 lists that are not 過去使用, each with its `usage`; earliest `departure_at` first, null last, then as `saved`. |
 | `auto_saved` | 自動保存: 一般 lists whose `usage` is `past`, newest `auto_saved_at` first. |
 | `saved` | Lists whose `kind` is `saved`. |
 | `templates` | Lists whose `kind` is `template`. |
@@ -248,10 +252,11 @@ different requests.
 | Method | Path | Auth | Description |
 | --- | --- | --- | --- |
 | `GET` | `/api/label-options` | none | Every option, in `position` order. `?kind=category`, `?kind=bag`, `?kind=location` or `?kind=ticket_type` narrows it. |
+| `POST` | `/api/label-options` | none | `201`. Body `{"kind", "value"}`. The value is stripped; a blank one or an unknown kind is a `422`, one the kind already has is a `409` (`That option already exists.`). |
 | `PATCH` | `/api/label-options/{id}` | none | Rename or reorder. A rename rewrites the rows using it (items, or legs for `ticket_type`); renaming onto an existing value **merges**. |
 | `DELETE` | `/api/label-options/{id}` | none | `204`. The rows using it are left alone. |
 
-There is no `POST`. Options are **learned**: writing an item records its
+Options are mostly **learned**: writing an item records its
 `category`, `bag` and `location`, and writing a leg records its `ticket_type`, on
 create and on any `PATCH` that changes them.
 
@@ -348,11 +353,11 @@ addressed on its own afterwards.
 | `GET` | `/api/trips` | none | The same four shelves as packing lists — `free`, `auto_saved`, `saved`, `templates` — plus `evict_next`, the trip the next `usage: past` would drop (or `[]`). Every trip has its legs nested. `free`, `saved` and `templates` are newest `created_at` first, then highest `id`, as for lists; `auto_saved` is newest `auto_saved_at` first. Every trip carries the fields under "A trip" below. |
 | `POST` | `/api/trips` | none | `201`. `name` is required and non-empty; `kind` is `free` (the default, 未使用) or `template`, and `saved` is a `422`. Optional `copy_from_id` copies another trip of any kind (see `business-rules.md`, "Copying a trip"): `404` `Trip to copy from not found.` for an unknown one, and `422` `start_date is required to copy a trip with legs.` when it has legs and no `start_date` (a date) was sent. `start_date` is needed only when some leg of the source has a `departs_at` or the source is multi-day. Nothing is written on either refusal; a `start_date` without `copy_from_id` is ignored, except by `shape: "multi_day"`, which requires it and takes `day_count` (1 to 60, default 1). A copy has its source's shape and days, whatever was sent. The response adds `unlinked_from`, `[{from_place, to_place, place, packing_list_name}]`, empty unless a copied leg had a list. Never refused by 自動保存. |
 | `POST` | `/api/trips/bulk-delete` | none | `204`. Body `{"ids": [..]}`. All or nothing: an id naming no trip is a `404` and nothing is deleted. Legs go with each trip; a linked packing list is kept and unlinked. |
-| `GET` / `PATCH` / `DELETE` | `/api/trips/{id}` | none | `404` when missing; an `id` that is not an integer is a `422`, and that is what the retired `GET /api/trips/current` now answers. `PATCH` takes `name`, `notes`, `archive_note`, `done`, `ticket_status`, `shape`, `start_date`, `outbound_title`, `outbound_notes`, `return_title`, `return_notes`, `kind`, `usage` and `evict_confirmed`, with the same kind moves and refusals as a packing list; `usage: past` into a full 自動保存 is a `409` naming the trip that would go (`Auto-save already holds 10 trips. …`). `done: true` on a trip that is not ready, and a `shape` the trip cannot take, are `422`s (below). Deleting takes the legs with it. |
-| `POST` | `/api/trips/{trip_id}/legs` | none | `201`. `from_place` and `to_place` are required, or `place` on a spot or a sleep; everything else is optional. |
+| `GET` / `PATCH` / `DELETE` | `/api/trips/{id}` | none | `404` when missing; an `id` that is not an integer is a `422`, and that is what the retired `GET /api/trips/current` now answers. `PATCH` takes `name`, `notes`, `archive_note`, `done`, `ticket_status`, `shape`, `start_date`, `outbound_title`, `outbound_notes`, `return_title`, `return_notes`, `links`, `kind`, `usage`, `evict_confirmed` and `shape_confirmed`, with the same kind moves and refusals as a packing list; `usage: past` into a full 自動保存 is a `409` naming the trip that would go (`Auto-save already holds 10 trips. …`). `done: true` on a trip that is not ready, and days that cannot be made, are `422`s, and a `shape` that would delete something is a `409` (below). Deleting takes the legs with it. |
+| `POST` | `/api/trips/{trip_id}/legs` | none | `201`. `from_place` and `to_place` are required, or `place` on any other kind; everything else is optional. |
 | `PATCH` / `DELETE` | `/api/trip-legs/{id}` | none | `404` when missing. The same for an entry and a backup. Deleting an entry takes its backups with it. |
 | `POST` | `/api/trip-legs/{id}/backups` | none | `201` with the new 備案 of that entry. The same body and refusals as creating a leg, except that a `packing_list_id` is a `422` (`A backup cannot link a packing list.`), a `section` is stored as null, and a backup cannot have backups (`422`, `A backup cannot have backups of its own.`). `404` for an unknown entry. Never touches `done`. |
-| `POST` | `/api/trip-legs/{id}/promote` | none | `200` with the entry, as a leg in `legs` reads. No body. The backup `{id}` and its entry swap everything but `id`, `trip_id`, `backup_of_id`, `section`, `day_id`, `position`, `packing_list_id` and the timestamps, so the entry's id does not change. `422` on a leg that is not a backup (`Only a backup can become the main entry.`), `404` when missing. Clears `done` if the trip is no longer ready. |
+| `POST` | `/api/trip-legs/{id}/promote` | none | `200` with the entry, as a leg in `legs` reads. No body. The backup `{id}` and its entry swap everything but `id`, `trip_id`, `backup_of_id`, `section`, `day_id`, `position`, `packing_list_id` and the timestamps, links included, so the entry's id does not change. `422` on a leg that is not a backup (`Only a backup can become the main entry.`), `404` when missing. Clears `done` if the trip is no longer ready. |
 
 ### A trip
 
@@ -367,9 +372,10 @@ addressed on its own afterwards.
 | `start_date` | date \| `null` | Day 1 of a multi-day trip; null on any other. |
 | `days` | `[{"id", "position", "date", "title", "notes"}]` | In order; empty unless the trip is multi-day. |
 | `outbound_title`, `outbound_notes`, `return_title`, `return_notes` | string or `null` | 去程's and 回程's title and remark. |
+| `links` | `[{"url", "title"}]` | 連結, in order. |
 | `legs` | array | The legs, below, by `departs_at` with untimed ones last, then `id`. Backups are not among them; each is under its entry's `backups`. |
 
-`ticket_status`, `shape` and `start_date` refuse `null` on a `PATCH`.
+`ticket_status`, `shape`, `start_date` and `links` refuse `null` on a `PATCH`.
 
 ### A leg
 
@@ -382,9 +388,11 @@ addressed on its own afterwards.
 | `direction` | string or `null` | 方向. |
 | `ride_type` | one of `hail`, `own_car`, `car_rental`, `own_bike`, `youbike`, `moovo`, `bike_rental`, or `null` | Only the entry's type's values are accepted when sent. |
 | `section` | `"outbound"` \| `"return"` \| `null` | Stored null on a one-way trip; `outbound` on a round trip unless `return` is sent. |
-| `entry_type` | `"transport"` \| `"spot"` \| `"lodging"` | `transport` when left out. Fixed: a `PATCH` naming another is a `422`. |
+| `entry_type` | `"transport"` \| `"spot"` \| `"meal"` \| `"lodging"` | `transport` when left out. Fixed: a `PATCH` naming another is a `422`. |
 | `day_id`, `position` | integer \| `null` | The day it is on and its place there; null off a multi-day trip and on a backup. `position` is read-only. |
-| `place`, `companions` | string \| `null` | A spot or a sleep; `place` is required on one. |
+| `place`, `companions` | string \| `null` | Any kind but transport; `place` is required on one. |
+| `content` | string \| `null` | 內容, on a spot or a meal. |
+| `links` | `[{"url", "title"}]` | 連結, in order. On a write, the whole list; a blank `url` is a `422`. |
 | `room_type`, `room_number` | string \| `null` | A sleep. |
 | `service`, `service_number`, `seat`, `ticket_type`, `booking_code`, `notes` | string or `null` | |
 | `price` | integer ≥ 0 or `null` | |
@@ -433,13 +441,12 @@ same transaction: a leg created or patched, or `ticket_status` set back to
 `not_bought`. A backup counts for neither `ready` nor this. It is independent of `kind` and `usage`: setting it moves the
 trip to no other shelf, and changing `usage` leaves it alone.
 
-**A `shape` the trip cannot take is a `422`** naming what is in the way:
-`one_way` while any leg is in `return` or the return has text (`Cannot make the
-trip one-way: 1 entry is in the return. Move or delete them first.`),
-`multi_day` from a round trip whose sections have text, with no dated entry and
-no `start_date`, or past 60 days, and leaving `multi_day` while the trip has a
-spot, a sleep or a day with text. It is judged on the trip as the same `PATCH`
-leaves it.
+**A `shape` that would delete something is a `409`** naming it (`Making the trip
+one-way would delete 2 spots, meals or sleeps and 1 day's title or remark.
+Confirm to go ahead.`) and changes nothing, unless `shape_confirmed` is `true`.
+It is judged with the titles and remarks the same `PATCH` sends. What each
+change keeps and deletes is in `business-rules.md`, "The shape". `multi_day`
+is a `422` past 60 days, or with no dated entry and no `start_date`.
 
 ### Days
 
@@ -456,13 +463,13 @@ day and the times on it; only the `DELETE` is a `204`. The rules are
 
 **On a multi-day trip a new leg needs a `day_id`** and takes an optional
 `after_id`, the entry of that day to follow. A `day_id` on any other trip, a
-spot or a sleep there, and a time that is not on the day are `422`s. `PATCH
+spot, a meal or a sleep there, and a time that is not on the day are `422`s. `PATCH
 day_id` moves an entry, and its times and backups with it.
 
 **A `PATCH` cannot null a required field.** `name`, `kind`, `usage`, `done`,
 `ticket_status`, `shape` and `start_date` on a trip, `entry_type`, `day_id` and `place`, and `from_place`, `to_place`,
 `transport_type`, `booked`, `paid`, `collected` and the four `has_*` on a leg,
-answer `422` when sent as `null`; nullable fields such as `notes`,
+and `links` on any of them, answer `422` when sent as `null`; nullable fields such as `notes`,
 `archive_note`, `departs_at` and `arrives_at` accept it and clear.
 
 ## Notes — `/api/notes`

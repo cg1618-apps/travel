@@ -192,16 +192,16 @@ function DraftRow({ draft, index, number, showProblems, categories, locations, o
   )
 }
 
-export function NewRows({ cellCount, firstNumber, categories, locations, saving, onSave }) {
+export function NewRows({ cellCount, firstNumber, categories, locations, defaultLocation = '', saving, onSave }) {
   const [drafts, setDrafts] = useState([])
   const [showProblems, setShowProblems] = useState(false)
 
   // A new row starts in the category of the row above it, since rows are
-  // usually added a group at a time.
+  // usually added a group at a time, and at the list's most used 取得地點.
   const addRow = () =>
     setDrafts((current) => [
       ...current.map((draft) => ({ ...draft, autoFocus: false })),
-      { ...emptyDraft(current.at(-1)?.category ?? ''), autoFocus: true },
+      { ...emptyDraft(current.at(-1)?.category ?? '', defaultLocation), autoFocus: true },
     ])
 
   const filled = drafts.filter((draft) => !isBlank(draft))

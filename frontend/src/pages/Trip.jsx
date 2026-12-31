@@ -18,8 +18,10 @@
  * sections, 去程 and 回程, each with its own title, remark and + 新增一段; an
  * entry moves between them from its ⋯ menu.
  *
- * A 多日 trip shows its days instead (`DaySection`), each a mix of 交通, 景點
- * and 住宿 in one order, under a header that also carries Day 1's date.
+ * A 多日 trip shows its days instead (`DaySection`), each a mix of 交通, 景點,
+ * 用餐 and 住宿 in one order, under a header that also carries Day 1's date.
+ *
+ * Both have a 目錄 to jump between their parts (`trip/Contents`).
  *
  * Under each entry are its 備案: backups, each a card like the entry's own, in
  * a list of their own with + 新增備案. They count for nothing the trip reads -
@@ -38,15 +40,19 @@ import { ConfirmDialog } from '../components/ConfirmDialog'
 import { CreateFromTemplate } from '../components/CreateFromTemplate'
 import { EvictDialog } from '../components/EvictDialog'
 import { KindControls } from '../components/KindControls'
+import { LinksField } from '../components/LinkRows'
 import { RowMenu } from '../components/RowMenu'
 import { Segmented } from '../components/Segmented'
 import { EmptyState, ErrorState, LoadingState } from '../components/States'
+import { ContentsBar, ContentsRow } from '../components/trip/Contents'
 import { DaySection } from '../components/trip/DaySection'
 import { AddLeg, LegCard } from '../components/trip/LegCard'
 import { Problem } from '../components/trip/parts'
-import { hasStatus, inputClass, smallButton } from '../components/trip/shared'
+import { hasStatus, inputClass, partId, sectionClass, smallButton } from '../components/trip/shared'
+import { useHeightVariable } from '../hooks/useHeightVariable'
 import { send, useApiMutation, useApiQuery } from '../hooks/useApiQuery'
 import { required } from '../lib/cells'
+import { daysApart, tripParts } from '../lib/days'
 import { keysFor } from '../lib/keys'
 import { AUTO_SAVE_LIMIT, badgeFor, isAutoSaved, tabFor } from '../lib/kinds'
 import {
@@ -173,7 +179,7 @@ function Readiness({ trip, onPatch }) {
         />
         {DONE_LABEL}
         {blocked && (
-          <span id="readiness-hint" className="text-xs">
+          <span id="readiness-hint" className="text-xs text-danger">
             （{hint}）
           </span>
         )}
@@ -182,6 +188,7 @@ function Readiness({ trip, onPatch }) {
         value={trip.ticket_status}
         options={TICKET_STATUSES}
         labels={TICKET_STATUS_LABELS}
+        missing="not_bought"
         ariaLabel="買票狀態"
         onChange={(ticket_status) => onPatch({ ticket_status }).catch(() => setProblem('發生錯誤'))}
       />
@@ -194,38 +201,56 @@ function Readiness({ trip, onPatch }) {
   )
 }
 
-/** Why the server would not take a new shape: what has to go first. */
-function shapeRefused(from, to) {
-  if (from === 'multi_day') {
-    return `還有景點、住宿，或某一天有標題或備註。請先刪除，再改成${SHAPE_LABELS[to]}。`
-  }
+/** What each change of shape does: where things go, and what it deletes. */
+function shapeChange(from, to) {
   if (to === 'multi_day') {
-    return '無法改成多日：去程和回程的標題與備註要先清空，而且整趟不能超過 60 天。'
+    return {
+      body:
+        from === 'round_trip'
+          ? '去程會變成 Day 1，回程會放到它實際的那一天（沒有日期就是 Day 2），標題和備註會一起帶過去。'
+          : '每一段會依日期放到各天，沒有日期的放在 Day 1。',
+    }
   }
-  return '回程還有行程段、標題或備註。請先移到去程或刪除，再改回單程。'
+  if (from === 'multi_day') {
+    return to === 'round_trip'
+      ? {
+          body: 'Day 1 的交通會變成去程，之後每一天的交通會變成回程，標題和備註會一起帶過去。',
+          warning: '景點、用餐和住宿，以及它們的備案，都會刪除，無法復原。',
+        }
+      : {
+          body: '所有交通會放在同一個列表。',
+          warning: '景點、用餐和住宿，以及它們的備案，還有每一天的標題和備註，都會刪除，無法復原。',
+        }
+  }
+  return to === 'one_way'
+    ? {
+        body: '去程和回程的每一段會放在同一個列表。',
+        warning: '去程和回程的標題和備註會刪除，無法復原。',
+      }
+    : { body: '目前的每一段會放在去程。' }
 }
 
 /**
- * 單程 / 來回 / 多日. A change that would lose or hide something is refused.
- * 多日 needs a first day, so a trip with no times anywhere is asked for one.
+ * 單程 / 來回 / 多日. Every change is confirmed first, in red when the new shape
+ * has no room for something - whether or not this trip has any. 多日 needs a
+ * first day, so a trip with no times anywhere is asked for one there.
  */
 function ShapeToggle({ trip, onPatch }) {
+  const [target, setTarget] = useState(null)
   const [problem, setProblem] = useState(null)
-  const [asking, setAsking] = useState(false)
   const [date, setDate] = useState('')
-  const change = async (shape, start_date) => {
+  const asksDate = target === 'multi_day' && tripSpan(trip) === null
+  const { body, warning } = target ? shapeChange(trip.shape, target) : {}
+
+  const change = async () => {
+    const shape = target
+    setTarget(null)
     try {
-      await onPatch(start_date ? { shape, start_date } : { shape })
+      await onPatch({ shape, shape_confirmed: true, ...(asksDate ? { start_date: date } : {}) })
       setProblem(null)
-      setAsking(false)
     } catch (caught) {
-      setProblem(hasStatus(caught, 422) ? shapeRefused(trip.shape, shape) : '發生錯誤')
+      setProblem(hasStatus(caught, 422) ? '無法改成多日：整趟不能超過 60 天。' : '發生錯誤')
     }
-  }
-  const pick = (shape) => {
-    const ask = shape === 'multi_day' && tripSpan(trip) === null
-    setAsking(ask)
-    if (!ask) change(shape)
   }
   return (
     <>
@@ -234,30 +259,30 @@ function ShapeToggle({ trip, onPatch }) {
         options={SHAPES}
         labels={SHAPE_LABELS}
         ariaLabel="行程型態"
-        onChange={pick}
+        onChange={setTarget}
       />
-      {asking && (
-        <span className="flex items-center gap-2">
-          <input
-            autoFocus
-            type="date"
-            aria-label="第一天的日期"
-            value={date}
-            onChange={(event) => setDate(event.target.value)}
-            className={inputClass}
-          />
-          <button
-            type="button"
-            disabled={!date}
-            onClick={() => change('multi_day', date)}
-            className={`${smallButton} disabled:opacity-40`}
-          >
-            改成多日
-          </button>
-          <button type="button" onClick={() => setAsking(false)} className={smallButton}>
-            取消
-          </button>
-        </span>
+      {target && (
+        <ConfirmDialog
+          title={`從${SHAPE_LABELS[trip.shape]}改成${SHAPE_LABELS[target]}？`}
+          body={body}
+          warning={warning}
+          confirmLabel={`改成${SHAPE_LABELS[target]}`}
+          blocked={asksDate && !date}
+          onConfirm={change}
+          onCancel={() => setTarget(null)}
+        >
+          {asksDate && (
+            <label className="mt-3 flex items-center gap-2 text-sm text-text-muted">
+              第一天的日期
+              <input
+                type="date"
+                value={date}
+                onChange={(event) => setDate(event.target.value)}
+                className={inputClass}
+              />
+            </label>
+          )}
+        </ConfirmDialog>
       )}
       {problem && (
         <p role="alert" className="m-0 w-full text-xs text-danger">
@@ -269,15 +294,23 @@ function ShapeToggle({ trip, onPatch }) {
 }
 
 /**
- * Day 1's date. Moving it moves every entry's times, so it commits on Enter or
- * blur, not on each part of the date typed.
+ * Day 1's date. Moving it moves every entry's times, so it is confirmed, and
+ * asked on Enter or blur rather than on each part of the date typed.
  */
 function StartDate({ trip, onPatch }) {
   const [date, setDate] = useState(trip.start_date)
+  const [confirming, setConfirming] = useState(false)
   const [problem, setProblem] = useState(null)
-  const commit = async () => {
-    if (!date) setDate(trip.start_date)
-    if (!date || date === trip.start_date) return
+  const undo = () => {
+    setConfirming(false)
+    setDate(trip.start_date)
+  }
+  const ask = () => {
+    if (!date) undo()
+    else if (date !== trip.start_date) setConfirming(true)
+  }
+  const move = async () => {
+    setConfirming(false)
     try {
       await onPatch({ start_date: date })
       setProblem(null)
@@ -286,19 +319,31 @@ function StartDate({ trip, onPatch }) {
       setProblem('發生錯誤')
     }
   }
+  const days = date ? daysApart(trip.start_date, date) : 0
   return (
-    <label className="flex items-center gap-1 text-sm text-text-muted">
-      出發日期
-      <input
-        type="date"
-        value={date}
-        onChange={(event) => setDate(event.target.value)}
-        onBlur={commit}
-        onKeyDown={keysFor(commit, () => setDate(trip.start_date))}
-        className={inputClass}
-      />
-      <Problem>{problem}</Problem>
-    </label>
+    <>
+      <label className="flex items-center gap-1 text-sm text-text-muted">
+        出發日期
+        <input
+          type="date"
+          value={date}
+          onChange={(event) => setDate(event.target.value)}
+          onBlur={ask}
+          onKeyDown={keysFor(ask, undo)}
+          className={inputClass}
+        />
+        <Problem>{problem}</Problem>
+      </label>
+      {confirming && (
+        <ConfirmDialog
+          title={`出發日期改成 ${date}？`}
+          body={`每一天和所有項目的時間都會一起${days > 0 ? '延後' : '提前'} ${Math.abs(days)} 天。`}
+          confirmLabel="一起移動"
+          onConfirm={move}
+          onCancel={undo}
+        />
+      )}
+    </>
   )
 }
 
@@ -358,7 +403,7 @@ function Section({ section, trip, legs, ticketTypes, actions, onPatchTrip }) {
   const label = LEG_LABELS[section]
   const { title, remark } = SECTION_FIELDS[section]
   return (
-    <section className="mt-6" aria-label={label}>
+    <section id={partId(section)} className={sectionClass} aria-label={label}>
       <div className="flex items-center gap-2 border-b border-border pb-1">
         <h2 className="m-0 shrink-0 text-sm font-semibold text-text-muted">{label}</h2>
         <div className="min-w-0 flex-1 font-semibold">
@@ -395,7 +440,8 @@ function TripView({ trip, unlinked, ticketTypes, actions, onDeleted, onDismissNo
   const patchTripAsync = (changes) => actions.patchTrip.mutateAsync({ id: trip.id, changes })
   const makeTemplate = () => actions.makeTemplate(trip)
   const tab = tabFor(trip)
-  const roundTrip = trip.shape === 'round_trip'
+  const parts = tripParts(trip).map((part) => ({ ...part, id: partId(part.key) }))
+  const header = useHeightVariable('--trip-header-h')
   const multiDay = trip.shape === 'multi_day'
   // An entry with no section on a round trip is shown under 去程, which is
   // where the server puts it.
@@ -409,7 +455,10 @@ function TripView({ trip, unlinked, ticketTypes, actions, onDeleted, onDismissNo
           layout where it was while leaving a little air once it is stuck. z-10
           lifts it over the leg cards, which set no z-index of their own, and
           stays under the z-50 dialogs and menus. */}
-      <div className="sticky top-[var(--nav-h)] z-10 -mx-4 -mt-3 border-b border-border bg-canvas px-4 pt-3 pb-3">
+      <div
+        ref={header}
+        className="sticky top-[var(--nav-h)] z-10 -mx-4 -mt-3 border-b border-border bg-canvas px-4 pt-3 pb-3"
+      >
         <Link
           to={tab === 'free' ? '/trips' : `/trips?tab=${tab}`}
           className="text-sm text-text-faint no-underline"
@@ -467,6 +516,7 @@ function TripView({ trip, unlinked, ticketTypes, actions, onDeleted, onDismissNo
           ariaLabel="備註"
           onCommit={(notes) => patchTrip({ notes })}
         />
+        <LinksField links={trip.links} onSave={(links) => patchTripAsync({ links })} />
         {(trip.kind === 'saved' || isAutoSaved(trip) || trip.archive_note) && (
           <TextAreaCell
             value={trip.archive_note}
@@ -475,23 +525,31 @@ function TripView({ trip, unlinked, ticketTypes, actions, onDeleted, onDismissNo
             onCommit={(archive_note) => patchTrip({ archive_note })}
           />
         )}
+        {parts.length > 0 && <ContentsRow parts={parts} />}
       </div>
       <UnlinkedNotice entries={unlinked} onDismiss={onDismissNotice} />
 
-      {multiDay ? (
-        <Days trip={trip} ticketTypes={ticketTypes} actions={actions} />
-      ) : roundTrip ? (
-        SECTIONS.map((section) => (
-          <Section
-            key={section}
-            section={section}
-            trip={trip}
-            legs={legs.filter((leg) => sectionOf(leg) === section)}
-            ticketTypes={ticketTypes}
-            actions={actions}
-            onPatchTrip={patchTrip}
-          />
-        ))
+      {parts.length > 0 ? (
+        <div className="lg:grid lg:grid-cols-[11rem_minmax(0,1fr)] lg:gap-6">
+          <ContentsBar parts={parts} />
+          <div className="min-w-0">
+            {multiDay ? (
+              <Days trip={trip} ticketTypes={ticketTypes} actions={actions} />
+            ) : (
+              SECTIONS.map((section) => (
+                <Section
+                  key={section}
+                  section={section}
+                  trip={trip}
+                  legs={legs.filter((leg) => sectionOf(leg) === section)}
+                  ticketTypes={ticketTypes}
+                  actions={actions}
+                  onPatchTrip={patchTrip}
+                />
+              ))
+            )}
+          </div>
+        </div>
       ) : (
         <div className="mt-2">
           <LegList
@@ -617,8 +675,14 @@ export default function Trip() {
   // booking code, two datetime inputs side by side) from scrolling the page
   // sideways on a phone, but `hidden` also makes <main> a scroll container,
   // and the sticky header would then stick to <main> instead of the viewport.
+  // A trip with parts is wider on a wide screen, by the bar beside them.
+  const wide = trip.data && trip.data.shape !== 'one_way'
   const shell = (children) => (
-    <main className="mx-auto max-w-4xl overflow-x-clip px-4 pb-16 pt-6">{children}</main>
+    <main
+      className={`mx-auto max-w-4xl overflow-x-clip px-4 pb-16 pt-6 ${wide ? 'lg:max-w-6xl' : ''}`}
+    >
+      {children}
+    </main>
   )
 
   if (trip.isError && !notFound(trip.error)) {

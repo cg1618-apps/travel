@@ -5,3 +5,11 @@
 export function tapStatus(status) {
   return status === 'not_packed' ? 'packed' : 'not_packed'
 }
+
+/**
+ * The same for Double Check: 未確認 ⇄ 確認. 不需確認 is set from the row menu,
+ * and tapping it brings the item back to 未確認.
+ */
+export function tapCheck(state) {
+  return state === 'needed' ? 'done' : 'needed'
+}

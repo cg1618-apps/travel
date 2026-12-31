@@ -6,12 +6,12 @@ for the same reason: every assertion about the queue refusing is vacuous
 without it. A fresh database has nothing to drop, so the refusal cannot fail.
 """
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
 from app.constants import Kind, Usage
-from app.models import PackingItem, PackingList
+from app.models import PackingItem, PackingList, Trip, TripLeg
 from app.services.domain.auto_save import AUTO_SAVE_LIMIT
 
 EPOCH = datetime(2026, 9, 1, tzinfo=timezone.utc)
@@ -239,6 +239,23 @@ def test_shelves_are_newest_created_first(client, db_session, shelf, fields):
     rows = client.get("/api/packing-lists").json()[shelf]
     assert [row["name"] for row in rows] == ["tie", "newer", "older"]
     assert datetime.fromisoformat(rows[-1]["created_at"]) == older.created_at
+
+
+def test_free_lists_leave_soonest_first_undated_last(client, db_session):
+    # Created in the opposite order to the one they leave in.
+    make_list(db_session, "soon", days=0, departure_at=date(2026, 10, 1))
+    make_list(db_session, "undated", days=1)
+    make_list(db_session, "later", days=2, departure_at=date(2026, 12, 1))
+    linked = make_list(db_session, "linked", days=3)
+    trip = Trip(name="t")
+    db_session.add(trip)
+    db_session.flush()
+    departs = datetime(2026, 11, 1, 9, tzinfo=timezone.utc)
+    db_session.add(TripLeg(trip_id=trip.id, from_place="a", to_place="b", departs_at=departs,
+                           packing_list_id=linked.id))
+    db_session.commit()
+    rows = client.get("/api/packing-lists").json()["free"]
+    assert [row["name"] for row in rows] == ["soon", "linked", "later", "undated"]
 
 
 def test_auto_saved_is_newest_first(client, db_session):

@@ -1,6 +1,7 @@
 /**
  * One day of a 多日 trip: its heading, title and remark, its entries in order,
- * and + 交通 / + 景點 / + 住宿 at the end.
+ * and + 交通 / + 景點 / + 用餐 / + 住宿 at the end. A new entry's start opens at the
+ * end of what comes before it (`nextStart`).
  *
  * An entry is dragged within its day by its ⠿; its ⋯ adds another below it or
  * moves it to another day. Timed entries keep time order, so a drop that would
@@ -9,9 +10,10 @@
 
 import { useState } from 'react'
 
-import { dayHeading, dayName, entriesOf, keepsTimeOrder, laterNights, moved } from '../../lib/days'
+import { dayHeading, dayName, entriesOf, keepsTimeOrder, laterNights, moved, nextStart } from '../../lib/days'
 import { entryName } from '../../lib/entryTypes'
 import { ENTRY_TYPES, ENTRY_TYPE_LABELS } from '../../lib/labels'
+import { timeValue } from '../../lib/times'
 import { TextAreaCell, TextCell } from '../Cell'
 import { ConfirmDialog } from '../ConfirmDialog'
 import { RowMenu } from '../RowMenu'
@@ -20,7 +22,7 @@ import { EmptyState } from '../States'
 import { AddLeg, LegCard } from './LegCard'
 import { Problem } from './parts'
 import { AddPlace, PlaceCard } from './PlaceCard'
-import { inputClass, smallButton } from './shared'
+import { inputClass, partId, sectionClass, smallButton } from './shared'
 
 function AddEntry({ entryType, ...props }) {
   return entryType === 'transport' ? (
@@ -31,13 +33,14 @@ function AddEntry({ entryType, ...props }) {
 }
 
 /** 在下面新增: which kind first, then its form. */
-function InsertBelow({ day, ticketTypes, onAdd, onClose }) {
+function InsertBelow({ day, starting, ticketTypes, onAdd, onClose }) {
   const [entryType, setEntryType] = useState(null)
   if (entryType) {
     return (
       <AddEntry
         entryType={entryType}
         day={day}
+        starting={starting}
         ticketTypes={ticketTypes}
         onAdd={onAdd}
         onClose={onClose}
@@ -97,7 +100,7 @@ function MoveToDay({ leg, days, onMove, onClose }) {
 }
 
 /** One entry, and what its ⋯ opened beneath it. */
-function DayEntry({ leg, day, days, ticketTypes, actions, onAdd }) {
+function DayEntry({ leg, day, days, startingAfter, ticketTypes, actions, onAdd }) {
   const [opened, setOpened] = useState(null)
   const close = () => setOpened(null)
   const menuActions = [{ label: '在下面新增', onSelect: () => setOpened('insert') }]
@@ -116,6 +119,7 @@ function DayEntry({ leg, day, days, ticketTypes, actions, onAdd }) {
       {opened === 'insert' && (
         <InsertBelow
           day={day}
+          starting={startingAfter(leg)}
           ticketTypes={ticketTypes}
           onAdd={(payload) => onAdd({ ...payload, after_id: leg.id })}
           onClose={close}
@@ -167,6 +171,7 @@ export function DaySection({ day, trip, ticketTypes, actions }) {
   const [confirming, setConfirming] = useState(false)
   const entries = entriesOf(trip, day)
   const nights = laterNights(trip, day)
+  const startingAfter = (leg) => ({ departs: timeValue(nextStart(trip, day, leg)), arrives: '' })
   const patchDay = (changes) => actions.patchDay.mutate({ id: day.id, changes })
   const addEntry = (payload) =>
     actions.addLeg.mutateAsync({ tripId: trip.id, payload: { ...payload, day_id: day.id } })
@@ -189,7 +194,7 @@ export function DaySection({ day, trip, ticketTypes, actions }) {
   }
 
   return (
-    <section className="mt-6" aria-label={dayName(day)}>
+    <section id={partId(day.id)} className={sectionClass} aria-label={dayName(day)}>
       <div className="flex items-center gap-2 border-b border-border pb-1">
         <h2 className="m-0 shrink-0 text-sm font-semibold tabular-nums text-text-muted">
           {dayHeading(day)}
@@ -229,6 +234,7 @@ export function DaySection({ day, trip, ticketTypes, actions }) {
                 leg={leg}
                 day={day}
                 days={trip.days}
+                startingAfter={startingAfter}
                 ticketTypes={ticketTypes}
                 actions={actions}
                 onAdd={addEntry}
@@ -248,6 +254,7 @@ export function DaySection({ day, trip, ticketTypes, actions }) {
               entryType={entryType}
               label={`+ ${ENTRY_TYPE_LABELS[entryType]}`}
               day={day}
+              starting={startingAfter(null)}
               ticketTypes={ticketTypes}
               onAdd={addEntry}
             />

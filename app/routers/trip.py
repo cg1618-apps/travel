@@ -14,7 +14,8 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.constants import EntryType, Kind, LabelKind, TripShape, Usage
 from app.database import get_db
-from app.models import PackingList, Trip, TripDay, TripLeg
+from app.models import PackingList, Trip, TripDay, TripLeg, TripLegLink, TripLink
+from app.models.link import link_rows
 from app.schemas.trip import (
     TripBackupResponse,
     TripCreate,
@@ -49,14 +50,14 @@ from app.services.domain.leg_types import (
 )
 from app.services.domain.ordering import OrderRefused, apply_order, check_order
 from app.services.domain.trip import (
-    ShapeRefused,
+    ShapeUnconfirmed,
     apply_shape,
     copy_legs,
     is_ready,
     needs_start_date,
     not_ready_message,
     promote_backup,
-    section_for,
+    section_in,
     settle_done,
 )
 from app.services.domain.trip_days import (
@@ -87,7 +88,7 @@ BACKUP_WITH_A_DAY = "A backup is on its entry's day and has no day_id of its own
 DAY_NOT_FOUND = "Trip day not found."
 DAY_REQUIRED = "day_id is required on a multi-day trip."
 DAY_NOT_ON_TRIP = "That day is not on this trip."
-NO_DAYS = "Only a multi-day trip has days, spots and sleeps."
+NO_DAYS = "Only a multi-day trip has days, spots, meals and sleeps."
 NO_START_DATE = "Only a multi-day trip has a start_date."
 NEW_NEEDS_START_DATE = "start_date is required for a multi-day trip."
 ENTRY_TYPE_FIXED = "An entry's entry_type cannot change."
@@ -100,9 +101,11 @@ SECTION_TEXTS = ("outbound_title", "outbound_notes", "return_title", "return_not
 def _trips_query():
     legs = selectinload(Trip.legs)
     return select(Trip).options(
+        selectinload(Trip.links),
         selectinload(Trip.days),
         legs.selectinload(TripLeg.packing_list),
-        legs.selectinload(TripLeg.backups),
+        legs.selectinload(TripLeg.links),
+        legs.selectinload(TripLeg.backups).selectinload(TripLeg.links),
     )
 
 
@@ -277,7 +280,7 @@ def read_trip(trip_id: int, db: Session = Depends(get_db)):
 @router.patch("/api/trips/{trip_id}", response_model=TripResponse)
 def update_trip(trip_id: int, payload: TripUpdate, db: Session = Depends(get_db)):
     trip = _get_trip(db, trip_id)
-    changes = payload.model_dump(exclude_unset=True, exclude={"evict_confirmed"})
+    changes = payload.model_dump(exclude_unset=True, exclude={"evict_confirmed", "shape_confirmed"})
     try:
         apply_kind(
             db, trip, changes, confirmed=payload.evict_confirmed, now=datetime.now(timezone.utc)
@@ -287,11 +290,19 @@ def update_trip(trip_id: int, payload: TripUpdate, db: Session = Depends(get_db)
     except AutoSaveFull as full:
         raise HTTPException(status_code=409, detail=_refusal(full.slot)) from None
     start_date = changes.pop("start_date", None)
+    # Before the shape, which moves or clears them.
+    for name in SECTION_TEXTS:
+        if name in changes:
+            setattr(trip, name, changes.pop(name))
     if "shape" in changes:
-        texts = {name: changes.get(name, getattr(trip, name)) for name in SECTION_TEXTS}
         try:
-            apply_shape(db, trip, changes.pop("shape"), texts, start_date)
-        except (ShapeRefused, DayRefused) as refused:
+            apply_shape(
+                db, trip, changes.pop("shape"), start_date, confirmed=payload.shape_confirmed
+            )
+        except ShapeUnconfirmed as unconfirmed:
+            db.rollback()
+            raise HTTPException(status_code=409, detail=str(unconfirmed)) from None
+        except DayRefused as refused:
             db.rollback()
             raise _unprocessable(str(refused)) from None
     if start_date is not None:
@@ -299,6 +310,8 @@ def update_trip(trip_id: int, payload: TripUpdate, db: Session = Depends(get_db)
             db.rollback()
             raise _unprocessable(NO_START_DATE)
         move_start(trip, start_date)
+    if "links" in changes:
+        trip.links = link_rows(TripLink, changes.pop("links"))
     done = changes.pop("done", None)
     for field, value in changes.items():
         setattr(trip, field, value)
@@ -429,7 +442,8 @@ def create_leg(trip_id: int, payload: TripLegCreate, db: Session = Depends(get_d
         index = _index_after(entries_of(trip, day), payload.after_id, AFTER_NOT_ON_DAY)
     _check_link(db, payload.packing_list_id)
     fields = payload.model_dump(exclude={"after_id"})
-    fields["section"] = section_for(trip, payload.section)
+    fields["section"] = section_in(trip.shape, payload.section)
+    fields["links"] = link_rows(TripLegLink, fields["links"])
     leg = TripLeg(trip_id=trip_id, **fields)
     if day is not None:
         put_in_day(trip, day, leg, index)
@@ -461,6 +475,7 @@ def create_backup(leg_id: int, payload: TripLegCreate, db: Session = Depends(get
     # A backup has no section of its own, whatever was sent, as a one-way
     # trip's entry has none.
     fields = payload.model_dump(exclude={"section", "day_id", "after_id"})
+    fields["links"] = link_rows(TripLegLink, fields["links"])
     backup = TripLeg(trip_id=leg.trip_id, backup_of_id=leg.id, **fields)
     db.add(backup)
     remember_label(db, LabelKind.TICKET_TYPE, backup.ticket_type)
@@ -559,8 +574,10 @@ def update_leg(leg_id: int, payload: TripLegUpdate, db: Session = Depends(get_db
     _check_link(db, changes.get("packing_list_id"), excluding=leg.id)
     if "section" in changes:
         changes["section"] = (
-            None if leg.backup_of_id is not None else section_for(leg.trip, changes["section"])
+            None if leg.backup_of_id is not None else section_in(leg.trip.shape, changes["section"])
         )
+    if "links" in changes:
+        leg.links = link_rows(TripLegLink, changes.pop("links"))
     for field, value in changes.items():
         setattr(leg, field, value)
     if day is not None and leg.backup_of_id is None:

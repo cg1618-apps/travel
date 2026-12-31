@@ -21,6 +21,7 @@ def day(db_session):
 VALID = {
     "transport": {"from_place": "a", "to_place": "b"},
     "spot": {"place": "a", "companions": "b"},
+    "meal": {"place": "a", "companions": "b", "content": "c"},
     "lodging": {"place": "a", "room_type": "b", "room_number": "c", "price": 1,
                 "booking_code": "d"},
 }
@@ -47,6 +48,9 @@ def test_each_kind_is_accepted(db_session, day, entry_type):
         ("spot", {"transport_type": "hsr"}, "places_fit_entry_type"),
         ("spot", {"room_type": "x"}, "room_only_on_lodging"),
         ("spot", {"price": 1}, "spot_has_no_booking"),
+        ("meal", {"price": 1}, "spot_has_no_booking"),
+        ("transport", {"content": "x"}, "content_only_on_spot_or_meal"),
+        ("lodging", {"content": "x"}, "content_only_on_spot_or_meal"),
         ("spot", {"position": None}, "position_iff_day"),
         ("spot", {"section": "return"}, "day_has_no_section"),
     ],

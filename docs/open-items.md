@@ -104,12 +104,6 @@ it does not return focus to the ⋯ button that opened it — focus is left on
 long-press acting on iOS; an assistive technology that activates an item by a
 synthetic click with neither event is ignored too, so the item does nothing.
 
-**A checklist group repeats its own name for a variant without a detail.**
-`Group` in `src/components/Checklist.jsx` labels each variant `item.detail ||
-item.name`. When two items share a name and one has no `detail`, that line reads
-the group's name again under the group's heading, so two lines in one group can
-be indistinguishable.
-
 **Escape in a departure adder leaves the old error on screen.** In
 `DepartureAdder` in `src/pages/Transport.jsx`, Escape clears the text through
 `keysFor(submit, () => setText(''))` but not the error, so 時間格式不對 or

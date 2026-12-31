@@ -4,7 +4,8 @@
  * what to offer and what to say before asking it.
  */
 
-import { formatDuration, formatTaipei, taipeiInputValue } from './trips'
+import { LEG_LABELS } from './labels'
+import { formatDuration, formatTaipei, taipeiInputValue, tripDateRange } from './trips'
 
 const DAY_MS = 86_400_000
 const utc = (date) => Date.parse(`${date}T00:00:00Z`)
@@ -24,6 +25,28 @@ export const dayName = (day) => `Day ${day.position + 1}`
 /** "Day 1 · Thu 09/24". */
 export const dayHeading = (day) =>
   `${dayName(day)} · ${formatTaipei(`${day.date}T00:00:00+08:00`).slice(0, 9)}`
+
+/**
+ * What 目錄 lists: a 多日 trip's days or a round trip's two parts, each
+ * `{ key, title, date }`. A part with no title is called 去程, 回程 or Day 1;
+ * `date` is null on a part with no dated entry. Empty on a one-way trip.
+ */
+export function tripParts(trip) {
+  if (trip.shape === 'multi_day') {
+    return trip.days.map((day) => ({
+      key: day.id,
+      title: day.title ?? dayName(day),
+      date: formatTaipei(`${day.date}T00:00:00+08:00`).slice(0, 9),
+    }))
+  }
+  if (trip.shape !== 'round_trip') return []
+  return ['outbound', 'return'].map((section) => ({
+    key: section,
+    title: trip[`${section}_title`] ?? LEG_LABELS[section],
+    // An entry with no section is in 去程, as on the page.
+    date: tripDateRange({ legs: trip.legs.filter((leg) => (leg.section ?? 'outbound') === section) }),
+  }))
+}
 
 /** One line for a day on the 行程 index: "Day 1 09/24 · 抵達 · 6 項". */
 export function daySummary(day, legs) {
@@ -51,6 +74,26 @@ export function moved(list, from, to) {
   const next = [...list]
   next.splice(to, 0, ...next.splice(from, 1))
   return next
+}
+
+/**
+ * When a new entry on this day starts, as an instant: when what comes before it
+ * ends. That is the day's last end, or with `after` the last at or above that
+ * entry. An entry that ends on a later day counts from its start; on a day with
+ * nothing timed yet, an earlier day's sleep that ends on it counts. Null when
+ * there is nothing to go by.
+ */
+export function nextStart(trip, day, after = null) {
+  const entries = entriesOf(trip, day)
+  const above = after ? entries.slice(0, entries.findIndex((entry) => entry.id === after.id) + 1) : entries
+  const onDay = (iso) => iso && dateOf(iso) === day.date
+  const ends = above
+    .map((entry) => [entry.arrives_at, entry.departs_at].find(onDay))
+    .filter(Boolean)
+  const known = ends.length
+    ? ends
+    : trip.legs.filter((leg) => leg.day_id !== day.id).map((leg) => leg.arrives_at).filter(onDay)
+  return known.reduce((last, iso) => (!last || new Date(iso) > new Date(last) ? iso : last), null)
 }
 
 /** "當天", "隔天", or the date: how an end is said beside the day it started on. */
