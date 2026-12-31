@@ -190,7 +190,6 @@ def test_a_lone_free_trip_is_on_the_free_shelf(client, db_session, usage):
 @pytest.mark.parametrize(
     "shelf,fields",
     [
-        ("free", {}),
         ("saved", {"usage": None, "kind": Kind.SAVED}),
         ("templates", {"usage": None, "kind": Kind.TEMPLATE}),
     ],
@@ -207,6 +206,18 @@ def test_shelves_are_newest_created_first(client, db_session, shelf, fields):
     assert [t["name"] for t in rows] == ["tie", "newer", "older"]
     assert datetime.fromisoformat(rows[-1]["created_at"]) == older.created_at
     assert rows[1]["legs"]  # still nested with their legs
+
+
+def test_free_trips_are_soonest_start_first_and_undated_last(client, db_session):
+    # Created in the opposite order to their starts, so newest first cannot pass.
+    # The two undated ones tie, and keep newest first between them.
+    a_trip(db_session, "soonest", legs=[1], created=0)
+    a_trip(db_session, "later", legs=[30], created=1)
+    a_trip(db_session, "undated", created=2)
+    a_trip(db_session, "undated, newer", created=3)
+    db_session.commit()
+    rows = client.get("/api/trips").json()["free"]
+    assert [t["name"] for t in rows] == ["soonest", "later", "undated, newer", "undated"]
 
 
 def test_auto_saved_trips_are_newest_first(client, db_session):
