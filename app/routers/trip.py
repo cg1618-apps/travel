@@ -43,6 +43,7 @@ from app.services.domain.auto_save import (
     apply_kind,
     evict_next,
 )
+from app.services.domain.dashboard import soonest_first
 from app.services.domain.entry_types import field_refusals
 from app.services.domain.labels import remember_label
 from app.services.domain.leg_types import (
@@ -226,7 +227,7 @@ def _responses(trips) -> list[TripResponse]:
 
 @router.get("/api/trips", response_model=TripIndex)
 def list_trips(db: Session = Depends(get_db)):
-    # Newest created first, the same order as packing lists. Every trip is on
+    # Newest created first, 一般 by start before that, as packing lists are. Every trip is on
     # exactly one shelf: `kind` is one value, and 自動保存 is the 一般 trips
     # whose usage is past.
     trips = db.scalars(_trips_query().order_by(Trip.created_at.desc(), Trip.id.desc())).all()
@@ -236,7 +237,9 @@ def list_trips(db: Session = Depends(get_db)):
         reverse=True,
     )
     return TripIndex(
-        free=_responses(t for t in trips if t.kind == Kind.FREE and t.usage != Usage.PAST),
+        free=_responses(
+            soonest_first(t for t in trips if t.kind == Kind.FREE and t.usage != Usage.PAST)
+        ),
         auto_saved=_responses(auto_saved),
         saved=_responses(t for t in trips if t.kind == Kind.SAVED),
         templates=_responses(t for t in trips if t.kind == Kind.TEMPLATE),

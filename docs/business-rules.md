@@ -196,9 +196,9 @@ four arrays, and the screens show them as they come rather than filtering them
 again, so no row can fall between two screens.
 
 **Every shelf but 自動保存 is newest `created_at` first, then highest `id`** —
-lists and trips alike; trips are not ordered by their legs' dates. **一般 lists
-are first ordered by 出發**: the soonest effective departure date first, lists
-with none last, and that order only among lists that tie. 自動保存 is
+lists and trips alike. **一般 is first ordered by start**, soonest first, rows with
+none last, and that order only among rows that tie: a list by its effective
+departure date, a trip as on the dashboard, below. 自動保存 is
 newest `auto_saved_at` first, the reverse of the order its slots are dropped in.
 The leg picker orders by `created_at` too, on the client (`frontend.md`).
 

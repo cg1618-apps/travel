@@ -311,7 +311,7 @@ columns, with the same constraints, as on `packing_list`.
 | `return_title` | text | yes | | 回程's title. |
 | `return_notes` | text | yes | | 回程's remark. |
 | `visibility` | text | no | `private` | `private`, `unlisted`, `public`. A single trip is the thing expected to be shared. **Nothing reads this yet**, as with `packing_list.visibility`. |
-| `created_at` | timestamptz | no | `now()` | Orders every index shelf but 自動保存, newest first (then highest `id`), as on `packing_list`. Reads carry it. |
+| `created_at` | timestamptz | no | `now()` | Orders every index shelf but 自動保存, newest first (then highest `id`), 一般 after its start, as on `packing_list`. Reads carry it. |
 | `updated_at` | timestamptz | no | `now()` | |
 
 **Constraints**
