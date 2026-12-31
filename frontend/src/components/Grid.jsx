@@ -30,6 +30,7 @@
 
 import { useCallback, useState } from 'react'
 
+import { mostUsedLocation } from '../lib/drafts'
 import { applyFilters, isFiltering, statusScope, toggleValue, withStatusScope } from '../lib/filters'
 import { groupByCategory, groupRuns, moveInGroup, orderIds, rowNumbers } from '../lib/grouping'
 import { itemTitle } from '../lib/rowMenu'
@@ -364,6 +365,7 @@ export function Grid({
             firstNumber={items.length + 1}
             categories={categories}
             locations={locations}
+            defaultLocation={mostUsedLocation(items)}
             saving={adding}
             onSave={onAddMany}
           />

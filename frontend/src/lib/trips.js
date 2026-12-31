@@ -155,12 +155,6 @@ export function samePlaces(backup, entry) {
 export const needsStartDate = (trip) => copyStart(trip) !== null
 
 /**
- * The arrival field after the departure is changed: an empty arrival takes
- * the departure, as the server does on save; a set one is left alone.
- */
-export const fillArrival = (departs, arrives) => (arrives ? arrives : departs)
-
-/**
  * Whether a trip may be marked 已準備完成, and what is missing: tickets not
  * bought, and how many legs show a tick that is not ticked. The server decides
  * the same and refuses `done: true` otherwise (`trip_readiness` there).
@@ -182,14 +176,22 @@ export function readinessHint({ ready, ticketsMissing, untickedLegs }) {
 
 /**
  * The badges a trip carries on the dashboard and the 行程 index: 已準備完成
- * or 未準備完成, then 已買票 or 未買票 (nothing for 無需買票). A 範本 has
- * none - it is only a starting point.
+ * or 未準備完成, then 已買票 or 未買票 (nothing for 無需買票), each
+ * `{ label, missing }`: a missing one is shown in red. A 範本 has none - it is
+ * only a starting point.
  */
 export function readinessBadges(trip) {
   if (trip.kind === 'template') return []
-  const badges = [trip.done ? DONE_LABEL : NOT_DONE_LABEL]
-  if (trip.ticket_status !== 'not_needed') badges.push(TICKET_STATUS_LABELS[trip.ticket_status])
-  return badges.filter(Boolean)
+  const badges = [
+    { label: trip.done ? DONE_LABEL : NOT_DONE_LABEL, missing: !trip.done },
+  ]
+  if (trip.ticket_status !== 'not_needed') {
+    badges.push({
+      label: TICKET_STATUS_LABELS[trip.ticket_status],
+      missing: trip.ticket_status === 'not_bought',
+    })
+  }
+  return badges
 }
 
 /** One line per template leg whose packing list the copy did not carry. */

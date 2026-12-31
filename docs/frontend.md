@@ -13,8 +13,8 @@ in `api.md`; the rules it renders are in `business-rules.md`.
 | `src/api/` | `client.js` — the only place that calls `fetch()`. `endpoints.js` — every URL in one map. |
 | `src/hooks/` | `useApiQuery.js` — TanStack Query over `fetchJson`, plus `useApiMutation` and `send`. `useLongPress.js` — a long-press that never also fires the click. `useTheme.js` — light or dark, and the toggle. |
 | `src/pages/` | One file per screen, PascalCase, default export. |
-| `src/components/` | `Grid` and `GridRow` (the sheet, and one row of it), `NewRows`, `FilterMenu`, `GroupOrderDialog`, `Sortable`, `Combobox`, `Checklist`, `Cell`, `PriceCell`, `RowMenu`, `ConfirmDialog`, `EvictDialog`, `KindControls`, `IndexTabs`, `TripCalendar`, `States`, `Segmented`, `NoteEditor`. |
-| `src/components/trip/` | The trip page's parts: `LegCard` (交通), `PlaceCard` (景點, 住宿), `DaySection`, `Times`, and what they share in `parts.jsx` and `shared.js`. |
+| `src/components/` | `Grid` and `GridRow` (the sheet, and one row of it), `NewRows`, `FilterMenu`, `GroupOrderDialog`, `Sortable`, `Combobox`, `Cell`, `PriceCell`, `RowMenu`, `ConfirmDialog`, `EvictDialog`, `KindControls`, `IndexTabs`, `TripCalendar`, `States`, `Segmented`, `NoteEditor`, `LinkRows`, `TimeInput`. |
+| `src/components/trip/` | The trip page's parts: `LegCard` (交通), `PlaceCard` (景點, 用餐, 住宿), `DaySection`, `Contents` (目錄), `Times`, and what they share in `parts.jsx` and `shared.js`. |
 | `src/lib/` | Pure modules with no React in them. Tests sit beside them. |
 
 Routes are declared in `src/App.jsx`: `/` the dashboard, `/lists` and
@@ -74,29 +74,21 @@ beside it.
 `ErrorState` says 發生錯誤。 with the status code; `EvictDialog` writes its own
 body and takes the names from `evict_next`.
 
-## Two views, and why there are exactly two
+## One view of a list
 
-A packing list is used for two different jobs, and one screen cannot do both
-well.
+A packing list is the sheet (`components/Grid.jsx`), on every screen: every
+column visible, every cell edited where it sits, rows in their 類別 and five
+columns to filter. It groups by 類別 without asking, as the owner's own sheet
+does; the filters cover finding things. On a phone it scrolls sideways, and the
+two cells that are progress, 打包狀態 and Double Check, take one tap.
 
-- **表格, the sheet** (`components/Grid.jsx`) is where a list is *planned*. Every column
-  is visible, every cell edits where it sits, rows sit in their 類別 and
-  five columns filter. It is what you would build in a spreadsheet, because
-  that is what people do build.
-- **清單, the checklist** (`components/Checklist.jsx`) is where a list is
-  *worked through*. A tick, a name, a quiet second line, one place to add, and
-  finished things folded away under 已完成. Nothing is edited in place; the
-  tick and the row menu are all it offers.
+## Links
 
-The switch names the two views. **It does not offer an axis to group by.** An
-earlier version put "When / Category / Bag" on screen — internal vocabulary
-from the data model, asked as a question of someone who wants to pack a bag.
-Grouping is not a thing a person wants; seeing their list is. The sheet does
-group, but always by 類別 and without asking — that is how the owner's own
-sheet is laid out — and the filters cover finding things without a question.
-
-The choice is remembered in `localStorage`, and a first visit on a narrow
-screen starts on Checklist, because a sheet at 375px is a horizontal scrollbar.
+**連結** (`LinksField` in `components/LinkRows.jsx`) sits under 備註 on a list, a
+trip, and every entry and 備案. Links read by their title, or their address
+without one, and open in a new tab. **+ 連結**, or ✎ once there is one, opens rows
+of 連結標題 and address with ↑ ↓ ✕, then 儲存. A row with no address is dropped; a
+title with no address holds the save back. 筆記 uses the same rows.
 
 ## The dashboard
 
@@ -220,8 +212,7 @@ calls `POST /api/packing-lists/{id}/items/bulk-delete`, and a failure shows
 無法刪除，請再試一次。 完成 leaves the mode and clears the selection. **Only what
 the filters show can be deleted**: 全選 takes the rows on screen, and a row ticked
 and then filtered out drops out of the count, so nothing goes unseen. Rows cannot
-be dragged in the mode. The checklist has no such mode; it is for working through
-a list, and offers the tick and the row menu alone.
+be dragged in the mode.
 
 **Colour says the value.** 打包狀態, Double Check, 打包時機, 需求 and 取得地點
 tint their whole cell, a sheet's conditional colour (`lib/tones.js`, classes
@@ -280,16 +271,6 @@ carrying its `category` and `name` (`after_id` on item create — see `api.md`).
 Grouping then blanks both, so the variant appears in place, waiting for its
 `detail`.
 
-The checklist groups the same runs with `groupForChecklist`: a group of one is
-a single line (`name · detail`), in the same 類別 order as the sheet
-(`inGroupOrder`); a group of several is the name as a heading
-with each variant indented beneath it, each with its own tick. 未打包 items and
-finished ones are grouped separately, so a group can appear in both halves.
-The quiet second line is 需求, 取得地點, `已打包 {packed} / {quantity}{unit}`
-(— for a count nobody has entered)
-and 備註, joined with ` · `; an outstanding Double Check adds a 待確認 link that
-marks it confirmed.
-
 ## Groups and order
 
 **A group is a 類別, and a group is always together.** `groupByCategory` puts
@@ -331,26 +312,26 @@ Each field is placeholdered with its column's name, and 數量 is one box split
 into 數量 | 單位, as its cell is — with a minimum width of its own, since the
 table would otherwise squeeze the two inputs to slivers.
 
-＋ 再加一列 adds another, starting in the 類別 of the row above it. A row
+Every new row starts at the list's **most used 取得地點** (`mostUsedLocation`), as
+does a 新增變化. ＋ 再加一列 adds another, starting in the 類別 of the row above it. A row
 left untouched is skipped; a row with no 項目, or a 數量 / 已打包數量 that is
 not a whole number, stops the save and is outlined. Ctrl+Enter (⌘+Enter) saves;
 取消 drops them all. The save is one `POST …/items/bulk-create`, all or
 nothing, and a failure keeps every typed row on screen.
 
-The checklist keeps its one-line ⊕ 新增項目, which creates the item at once
-with only a name.
-
-## 打包狀態: three stored, two tapped
+## 打包狀態 and Double Check: three stored, two tapped
 
 All three values stay in the data — 不需打包 is a decision, and folding it into
 未打包 would make it indistinguishable from forgetting. But a tap only ever
 means *packed*:
 
-- **One tap** — the 打包狀態 cell in the sheet, the tick in the checklist —
+- **One tap** on the 打包狀態 cell
   toggles 未打包 ⇄ 已打包 (`tapStatus` in `lib/status.js`). A 不需打包 row, shown
   greyed and struck through, returns to 未打包 on one tap.
-- **不需打包 is one step further**: a long-press (500 ms) on that cell or the
-  tick, or the row's ⋯, opens `RowMenu`. `useLongPress` makes sure the click
+- **Double Check works the same way** (`tapCheck`): a tap toggles 未確認 ⇄ 確認,
+  and brings 不需確認 back to 未確認.
+- **不需打包 and 不需確認 are one step further**: a long-press (500 ms) on either
+  cell, or the row's ⋯, opens `RowMenu`. `useLongPress` makes sure the click
   that follows a long-press does nothing, so one gesture never does both. A
   keyboard click (Enter or Space) is never swallowed. The menu itself ignores
   clicks until it has seen a pointer down or a key of its own, because the
@@ -358,10 +339,8 @@ means *packed*:
   Safari, the backdrop or a menu item — and must neither close the menu nor
   pick from it.
 
-The row menu is built once, by `rowActions` in `lib/rowMenu.js`, so both views
-offer the same things: 設為不需打包 (or 改回未打包), 新增變化, and 刪除 — the
-sheet's old ✕ column lives here now. The checklist's menu also holds the three
-Double Check states, since the checklist has no Double Check column. On a wide
+The row menu (`rowActions` in `lib/rowMenu.js`) offers 設為不需打包 (or
+改回未打包), 新增變化, the three Double Check states and 刪除. On a wide
 screen the menu opens beside the row; on a phone it is a bottom sheet.
 
 刪除 asks first, and the question names the item the way a person does — 名稱
@@ -442,7 +421,7 @@ count, like 數量, so a blank never reads as "none packed"; once there is a
 count it turns amber when short of 數量, because being short is the failure a
 packing list exists to catch.
 
-Double Check is one select with three positions — 不需確認, 未確認, 確認 —
+Double Check is one cell with three states — 不需確認, 未確認, 確認 —
 rather than two checkboxes. It maps onto `needs_double_check` and
 `double_checked` (`CHECK_FIELDS` in `labels.js`). 需求 is a select whose empty
 option (—) stores null; `SelectCell` treats `''` as null for any column that
@@ -608,7 +587,7 @@ number — reads 找不到這個行程。
   template, and a 出發日期, required when some entry has a departure to move
   (`needsStartDate`), and 建立 makes a 一般 trip from it and opens it, with the
   same notice as 從範本 about packing lists the copy could not carry. Then the
-  trip's overall 備註, one-way or round trip. The ⋯ menu
+  trip's overall 備註, one-way or round trip, and its 連結. The ⋯ menu
   holds 保存 (or 取消保存, which asks first, as the checkbox does), 當作範本
   and 刪除行程, which asks first and returns to `/trips`; a 範本's ⋯ offers
   only 刪除行程. **當作範本** creates a template of the same name with the
@@ -628,16 +607,26 @@ number — reads 找不到這個行程。
   the trip not ready clears `done` on the server, and the refetch shows it.
 - **The ticket status** is a three-way `Segmented` control: 未買票 / 無需買票 /
   已買票 (`ticket_status`).
+- **What is not done yet is red** (`text-danger`): 未買票 when chosen, what
+  已準備完成 is waiting for, an unticked 未訂票 / 未付款 / 未取票, and the 未準備完成
+  and 未買票 badges here, on `/trips` and on the dashboard.
 - **單程 / 來回 / 多日** (`shape`). A 多日 trip shows days instead of what follows
   here: `frontend-multi-day.md`. A one-way trip is one list of entries under
   its 備註. A round trip keeps that overall 備註 (`notes`) in the header and
   shows two sections, **去程** and **回程**, each with a title cell
   (`outbound_title`, `return_title`), a remark (`outbound_notes`,
   `return_notes`), its entries and its own **+ 新增一段**, which sends that
-  `section`. An entry with no section shows under 去程. Back to 單程 is refused
-  while 回程 holds an entry, a title or a remark, and the screen says
-  回程還有行程段、標題或備註。請先移到去程或刪除，再改回單程。 去程's title and
-  remark are kept but not shown, and come back with the round trip.
+  `section`. An entry with no section shows under 去程.
+- **Changing the shape is always confirmed** (`ShapeToggle`), and the dialog says
+  where things go. From 多日, and from 來回 to 單程, it adds in red what is
+  deleted, whether or not this trip has any of it (`shapeChange`). Choosing 多日
+  on a trip with no time anywhere asks for 第一天的日期 in the same dialog.
+- **目錄** (`trip/Contents`, `tripParts` in `lib/days.js`), on a round trip and a
+  多日 trip: each part's title, or 去程 / Day 1 without one, and its date if it has
+  one. Pressing one scrolls it to just under the header. It is a bar beside the
+  entries on a wide screen and a row in the header on a narrow one.
+  `useHeightVariable` publishes the header's height, which has no fixed value, as
+  `--trip-header-h`.
 - **Entries** are cards in `departs_at` order, an entry with no departure
   after every entry with one, then by id (`sortLegs`). The top line is
   起點 → 終點, each a cell; an emptied one keeps its value (`required` in
@@ -646,9 +635,19 @@ number — reads 找不到這個行程。
   clock alone when it is the same Taipei day, `formatArrival`) and the
   duration; the departure alone when that is all there is or the two are the
   same instant; `– {arrival}` with only an arrival; 未定時間 with neither. ✎
-  opens two `datetime-local` inputs in Taipei time, both optional; choosing a
-  departure while the arrival is empty fills the arrival with it
-  (`fillArrival`), as the server does on save. A 422 shows
+  opens a date and a time for each end in Taipei time, all optional
+  (`trip/Times.jsx`, `lib/times.js`):
+  - **Choosing the start's date** gives an end with no date the same one. An end
+    that has a time stays where it is, and 抵達日期也一起移到 …？ offers to keep it
+    the same number of days after: 一起移 or 不移.
+  - **The clock time is `TimeInput`**, not `<input type="time">`, which follows
+    the device into AM/PM and wraps past 59. It is 24-hour, takes "9:30" or
+    "930", and lists 00–23 and 00–59, each from 00 to its last with no wrap.
+  - A date with no time, or a time with no date, is not saved: 出發要有日期和時間.
+    An end left at the start's date with no time is no end, and the server stores
+    the departure for it.
+
+  A 422 shows
   抵達時間不能早於出發時間.
 - **What a card shows follows its 類型**, from one table in
   `lib/legTypes.js` (`LEG_TYPES`), the same as
@@ -687,7 +686,7 @@ number — reads 找不到這個行程。
 - **⋯** holds 移到去程 or 移到回程 on a round trip (`PATCH section`), a
   顯示「…」 / 隱藏「…」 item for each optional tick and the code, and
   刪除這段, which asks first and says the entry's 備案 go with it.
-- **備註** is a `TextAreaCell`.
+- **備註** is a `TextAreaCell`, and **連結** sits under it.
 - **Packing list.** A linked list shows as `打包清單：{name}`, a link to it; ✎
   opens a select of every list **except templates**, newest `created_at`
   first (`linkChoices` — this order is the picker's alone), each reading
@@ -706,8 +705,8 @@ number — reads 找不到這個行程。
   backup's ⋯, swaps it with the entry (`POST /api/trip-legs/{id}/promote`), with
   no confirmation because doing it again swaps back. **+ 新增備案** opens the same
   form as + 新增一段 (`POST /api/trip-legs/{id}/backups`), starting from the
-  entry's 起點, 終點 and 出發時間 as they are when it opens; 類型 and 抵達時間 are
-  left to choose. **A backup going between the same two places as its entry
+  entry's 起點, 終點 and both its times as they are when it opens; 類型 is left to
+  choose. **A backup going between the same two places as its entry
   hides them** (`samePlaces`): the ✎ beside 備案 n opens them to edit and closes
   them again, and it is only there while they match. A backup's ticks count
   for nothing: `tripReadiness`, the date range, the calendar and the index's
@@ -758,6 +757,9 @@ way, as `?tab=` — `bag`, `location` or `ticket_type`, and absent for 類別;
 anything else reads as 類別 (`kindFromSearch`). The tab bar is written in the
 page rather than reusing `IndexTabs`, whose tabs are the four kinds of list.
 
+Each tab opens with a field and **新增** for a value nothing uses yet; one that is
+already there says 已經有「…」了。
+
 **The tab bar is sticky**, on a canvas background, so a long kind scrolls
 under it and the other kinds stay one tap away. The sticky box is the outer
 one, not the sideways scroller inside it: an `overflow-x-auto` box is a scroll
@@ -767,7 +769,7 @@ Each value is an input with its use count (用了 n 次). Edited, its button
 becomes 改名; untouched, it is ✕, which removes the suggestion and leaves the
 data alone. A rename shows how many rows it rewrote — 已改名，改寫了 n
 筆資料。, or 已合併到「…」 when it lands on an existing value. A kind with no
-values says 還沒有記下任何值。輸入過一次，它就會出現在這裡。
+values says 還沒有任何值。 and where one comes from.
 
 **備份到 Google Sheets** sits at the bottom of the page
 (`components/BackupSection.jsx`): one 立即備份 button with no confirmation,
@@ -782,7 +784,7 @@ is never shown. Restore has no button here; the section says it is
 
 ## Mobile first
 
-Checklist is the mobile view; the sheet scrolls horizontally. Build at 375px
+The sheet scrolls sideways on a phone, its row numbers pinned. Build at 375px
 and let it widen. Every button has a 44px minimum height, set globally in
 `index.css` rather than per component — the kind of rule forgotten exactly
 once, and then on the control that matters.

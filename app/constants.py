@@ -164,9 +164,10 @@ class TripShape(StrEnum):
 
 
 class EntryType(StrEnum):
-    """交通, 景點 or 住宿. Which fields each has is
+    """交通, 景點, 用餐 or 住宿. Which fields each has is
     `app.services.domain.entry_types`."""
 
     TRANSPORT = "transport"
     SPOT = "spot"
+    MEAL = "meal"
     LODGING = "lodging"

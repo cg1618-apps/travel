@@ -236,3 +236,29 @@ def test_renaming_a_location_rewrites_the_items_using_it(client, packing_list):
     client.patch(f"/api/label-options/{option['id']}", json={"value": "台北"})
     items = client.get(f"/api/packing-lists/{packing_list.id}").json()["items"]
     assert items[0]["location"] == "台北"
+
+
+# --------------------------------------------------------------------------
+# Adding one by hand
+# --------------------------------------------------------------------------
+
+
+def test_an_option_can_be_added_before_anything_uses_it(client, packing_list):
+    add_item(client, packing_list, location="家")
+    response = client.post("/api/label-options", json={"kind": "location", "value": " 藥妝店 "})
+    assert response.status_code == 201
+    assert (response.json()["value"], response.json()["usage_count"]) == ("藥妝店", 0)
+    assert [row["value"] for row in options(client, "location")] == ["家", "藥妝店"]
+
+
+def test_adding_an_option_that_exists_is_a_409(client):
+    body = {"kind": "location", "value": "家"}
+    assert client.post("/api/label-options", json=body).status_code == 201
+    assert client.post("/api/label-options", json=body).status_code == 409
+    # Mirror: the same word is free under another kind.
+    assert client.post("/api/label-options", json={**body, "kind": "bag"}).status_code == 201
+
+
+@pytest.mark.parametrize("body", [{"kind": "location", "value": "  "}, {"kind": "colour", "value": "x"}])
+def test_a_blank_option_or_an_unknown_kind_is_a_422(client, body):
+    assert client.post("/api/label-options", json=body).status_code == 422

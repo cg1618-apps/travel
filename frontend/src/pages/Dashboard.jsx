@@ -39,9 +39,13 @@ function Empty({ children }) {
   return <p className="px-4 py-6 text-center text-sm text-text-muted">{children}</p>
 }
 
-function Badge({ children }) {
+function Badge({ missing = false, children }) {
   return (
-    <span className="ml-2 rounded-sm bg-surface-2 px-1.5 py-0.5 text-xs text-text-muted">
+    <span
+      className={`ml-2 rounded-sm bg-surface-2 px-1.5 py-0.5 text-xs ${
+        missing ? 'text-danger' : 'text-text-muted'
+      }`}
+    >
       {children}
     </span>
   )
@@ -92,8 +96,10 @@ function Trips({ trips, now }) {
               {trip.name}
               <Badge>{USAGE_LABELS[trip.usage]}</Badge>
               {hasEnded(trip, now) && <Badge>{ENDED_LABEL}</Badge>}
-              {readinessBadges(trip).map((label) => (
-                <Badge key={label}>{label}</Badge>
+              {readinessBadges(trip).map(({ label, missing }) => (
+                <Badge key={label} missing={missing}>
+                  {label}
+                </Badge>
               ))}
             </span>
             <span className="shrink-0 text-sm tabular-nums text-text-muted">

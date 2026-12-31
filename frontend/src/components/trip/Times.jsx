@@ -3,49 +3,110 @@
  *
  * On a 多日 trip the day gives the date, so the start is a clock time and the
  * end a clock time and a day (當天, 隔天, ...). Anywhere else each is a date and
- * a time.
+ * a time, and the end's date follows the start's (`endAfterStartDate`). Clock
+ * times are 24-hour (`TimeInput`).
  */
 
 import { useState } from 'react'
 
 import { endDayChoices, formatDayTimes } from '../../lib/days'
 import { TIME_LABELS, timesRefused } from '../../lib/entryTypes'
-import { fillArrival, formatLegTimes } from '../../lib/trips'
+import {
+  endAfterStartDate,
+  joinTime,
+  movedEnd,
+  splitTime,
+  startingTimes,
+  timePayload,
+  timesProblem,
+} from '../../lib/times'
+import { formatLegTimes } from '../../lib/trips'
+import { TimeInput } from '../TimeInput'
 import { Problem } from './parts'
-import { editButton, hasStatus, inputClass, smallButton, timePayload, timeValue } from './shared'
+import { editButton, hasStatus, inputClass, smallButton } from './shared'
 
-/** Values are `YYYY-MM-DDTHH:MM` in both forms, '' for none. */
+/** Values are as `lib/times.js` holds them, '' for none. */
 export function TimesInputs({ day = null, entryType = 'transport', ...times }) {
   return day ? (
     <DayTimesInputs date={day.date} entryType={entryType} {...times} />
   ) : (
-    <DatedTimesInputs {...times} />
+    <DatedTimesInputs entryType={entryType} {...times} />
   )
 }
 
-/** Choosing a departure while the arrival is empty fills the arrival with it,
- * as the server would on save. */
-function DatedTimesInputs({ departs, arrives, onDeparts, onArrives }) {
+/**
+ * Choosing the start's date while the end has none gives the end the same one.
+ * An end that has a time is not moved until 一起移 is pressed. That is asked
+ * under the fields rather than in a dialog, because a date being typed is
+ * several dates on the way.
+ */
+function DatedTimesInputs({ entryType, departs, arrives, onDeparts, onArrives }) {
+  // How many days the end was after the start before the start's date moved;
+  // null when there is nothing to offer.
+  const [gap, setGap] = useState(null)
+  const [startLabel, endLabel] = TIME_LABELS[entryType]
+  const start = splitTime(departs)
+  const end = splitTime(arrives)
+
+  const setStartDate = (date) => {
+    onDeparts(joinTime(date, start.clock))
+    const next = endAfterStartDate(departs, arrives, date)
+    onArrives(next.arrives)
+    // The first change knows the distance; the ones after it start from a date
+    // that has already moved.
+    setGap(gap ?? next.gap)
+  }
+  const setEnd = (value) => {
+    setGap(null)
+    onArrives(value)
+  }
+  const target = gap !== null && start.date && end.clock ? movedEnd(arrives, start.date, gap) : null
+
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      <input
-        type="datetime-local"
-        aria-label="出發時間"
-        value={departs}
-        onChange={(event) => {
-          onDeparts(event.target.value)
-          onArrives(fillArrival(event.target.value, arrives))
-        }}
-        className={inputClass}
-      />
-      <span className="text-text-faint">→</span>
-      <input
-        type="datetime-local"
-        aria-label="抵達時間"
-        value={arrives}
-        onChange={(event) => onArrives(event.target.value)}
-        className={inputClass}
-      />
+    <div>
+      <div className="flex flex-wrap items-center gap-2">
+        <input
+          type="date"
+          aria-label={`${startLabel}日期`}
+          value={start.date}
+          onChange={(event) => setStartDate(event.target.value)}
+          className={inputClass}
+        />
+        <TimeInput
+          ariaLabel={`${startLabel}時間`}
+          value={start.clock}
+          onChange={(clock) => onDeparts(joinTime(start.date, clock))}
+          className={inputClass}
+        />
+        <span className="text-text-faint">→</span>
+        <input
+          type="date"
+          aria-label={`${endLabel}日期`}
+          value={end.date}
+          onChange={(event) => setEnd(joinTime(event.target.value, end.clock))}
+          className={inputClass}
+        />
+        <TimeInput
+          ariaLabel={`${endLabel}時間`}
+          value={end.clock}
+          // An end time with no date yet is on the start's day.
+          onChange={(clock) => onArrives(joinTime(end.date || (clock && start.date), clock))}
+          className={inputClass}
+        />
+      </div>
+      {target && target !== arrives && (
+        <div role="status" className="mt-2 flex flex-wrap items-center gap-2 text-sm text-text">
+          <span>
+            {endLabel}日期也一起移到 {splitTime(target).date.slice(5).replace('-', '/')}？
+          </span>
+          <button type="button" onClick={() => setEnd(target)} className={smallButton}>
+            一起移
+          </button>
+          <button type="button" onClick={() => setGap(null)} className={smallButton}>
+            不移
+          </button>
+        </div>
+      )}
     </div>
   )
 }
@@ -57,11 +118,10 @@ function DayTimesInputs({ date, entryType, departs, arrives, onDeparts, onArrive
   const on = (day, clock) => (clock ? `${day}T${clock}` : '')
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <input
-        type="time"
-        aria-label={`${start}時間`}
+      <TimeInput
+        ariaLabel={`${start}時間`}
         value={departs.slice(11)}
-        onChange={(event) => onDeparts(on(date, event.target.value))}
+        onChange={(clock) => onDeparts(on(date, clock))}
         className={inputClass}
       />
       <span className="text-text-faint">→</span>
@@ -80,11 +140,10 @@ function DayTimesInputs({ date, entryType, departs, arrives, onDeparts, onArrive
           </option>
         ))}
       </select>
-      <input
-        type="time"
-        aria-label={`${end}時間`}
+      <TimeInput
+        ariaLabel={`${end}時間`}
         value={arrives.slice(11)}
-        onChange={(event) => onArrives(on(endDay, event.target.value))}
+        onChange={(clock) => onArrives(on(endDay, clock))}
         className={inputClass}
       />
     </div>
@@ -92,11 +151,15 @@ function DayTimesInputs({ date, entryType, departs, arrives, onDeparts, onArrive
 }
 
 function TimesEditor({ entry, day, onSave, onCancel, problem }) {
-  const [departs, setDeparts] = useState(timeValue(entry.departs_at))
-  // An arrival equal to the departure is the server's fill, not something
-  // anyone typed: under a day it opens empty, so a later start is not refused.
-  const filled = day && entry.departs_at && entry.arrives_at === entry.departs_at
-  const [arrives, setArrives] = useState(filled ? '' : timeValue(entry.arrives_at))
+  const [initial] = useState(() => startingTimes(entry, { onDay: Boolean(day) }))
+  const [departs, setDeparts] = useState(initial.departs)
+  const [arrives, setArrives] = useState(initial.arrives)
+  const [unfinished, setUnfinished] = useState(null)
+  const save = () => {
+    const refused = timesProblem(departs, arrives, entry.entry_type)
+    setUnfinished(refused)
+    if (!refused) onSave({ departs_at: timePayload(departs), arrives_at: timePayload(arrives) })
+  }
 
   return (
     <div className="mt-1">
@@ -111,9 +174,7 @@ function TimesEditor({ entry, day, onSave, onCancel, problem }) {
         />
         <button
           type="button"
-          onClick={() =>
-            onSave({ departs_at: timePayload(departs), arrives_at: timePayload(arrives) })
-          }
+          onClick={save}
           className={smallButton}
         >
           儲存
@@ -122,7 +183,7 @@ function TimesEditor({ entry, day, onSave, onCancel, problem }) {
           取消
         </button>
       </div>
-      <Problem>{problem}</Problem>
+      <Problem>{unfinished ?? problem}</Problem>
     </div>
   )
 }

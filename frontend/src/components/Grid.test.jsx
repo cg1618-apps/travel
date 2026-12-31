@@ -148,3 +148,30 @@ describe('刪除模式', () => {
     expect(container.querySelector('[role="alert"]').textContent).toBe('無法刪除，請再試一次。')
   })
 })
+
+describe('Double Check', () => {
+  const cell = (name) => container.querySelector(`button[aria-label^="${name}：Double Check"]`)
+
+  it('is one tap between 未確認 and 確認, and back from 不需確認', async () => {
+    const onPatch = vi.fn()
+    const checked = (fields) => ({ needs_double_check: true, double_checked: false, ...fields })
+    render({
+      onPatch,
+      items: [item(1, '襯衫', checked()), item(2, '襪子', checked({ double_checked: true })), item(3, '護照')],
+    })
+    await press(cell('襯衫'))
+    await press(cell('襪子'))
+    await press(cell('護照'))
+    expect(onPatch.mock.calls).toEqual([
+      [1, checked({ double_checked: true })],
+      [2, checked()],
+      [3, checked()],
+    ])
+  })
+})
+
+it("starts a new row at the list's most used 取得地點", async () => {
+  render({ items: [item(1, '襯衫', { location: '家' }), item(2, '襪子', { location: '家' }), item(3, '護照')] })
+  await press(buttonNamed('▸ 新增一列'))
+  expect(container.querySelector('input[aria-label="新的第 1 列：取得地點"]').value).toBe('家')
+})

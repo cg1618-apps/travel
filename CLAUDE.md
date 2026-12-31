@@ -23,8 +23,8 @@ smallest surface on which to prove the platform's app contract end to end.
 
 ## Status
 
-**Packing lists, transport and trips are built, day-by-day plans with spots and
-sleeps included; the owner's Google Sheet can
+**Packing lists, transport and trips are built, day-by-day plans with spots,
+meals and sleeps included; the owner's Google Sheet can
 be loaded once with `scripts/import_sheet.py`, and the whole database is backed
 up to the Travel sheet and restored from it (`docs/sheet-backup.md`); there is
 still no buying list and no rules.** Under the features is the skeleton — the app runs locally, builds

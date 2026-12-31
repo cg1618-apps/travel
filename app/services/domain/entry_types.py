@@ -1,4 +1,4 @@
-"""What each kind of trip entry - 交通, 景點, 住宿 - has and must have.
+"""What each kind of trip entry - 交通, 景點, 用餐, 住宿 - has and must have.
 
 `leg_types` is the same idea one level down: what each *transport* type shows.
 Nothing here raises `HTTPException`; the refusals are 422 sentences.
@@ -16,11 +16,14 @@ _TRANSPORT = frozenset(
         "booking_code", *FLAGS,
     }
 )
-#: The fields that belong to some kinds and not others. The times, 備註, the
-#: packing list and where the entry sits belong to all three.
+#: 用餐 is 景點 under another name: the same fields, the same card.
+_VISIT = frozenset({"place", "companions", "content"})
+#: The fields that belong to some kinds and not others. The times, 備註, 連結, the
+#: packing list and where the entry sits belong to all of them.
 FIELDS: dict[EntryType, frozenset[str]] = {
     EntryType.TRANSPORT: _TRANSPORT,
-    EntryType.SPOT: frozenset({"place", "companions"}),
+    EntryType.SPOT: _VISIT,
+    EntryType.MEAL: _VISIT,
     EntryType.LODGING: frozenset(
         {"place", "companions", "room_type", "room_number", "price", "booking_code"}
     ),
@@ -28,6 +31,7 @@ FIELDS: dict[EntryType, frozenset[str]] = {
 REQUIRED: dict[EntryType, tuple[str, ...]] = {
     EntryType.TRANSPORT: ("from_place", "to_place"),
     EntryType.SPOT: ("place",),
+    EntryType.MEAL: ("place",),
     EntryType.LODGING: ("place",),
 }
 _SPECIFIC = frozenset().union(*FIELDS.values())

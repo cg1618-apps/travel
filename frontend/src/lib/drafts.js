@@ -12,7 +12,8 @@ import { parseWholeNumber } from './numbers'
 
 let nextKey = 0
 
-export function emptyDraft(category = '') {
+/** `location` is the row's 取得地點 to begin with: the list's most used. */
+export function emptyDraft(category = '', location = '') {
   nextKey += 1
   return {
     key: `draft-${nextKey}`,
@@ -26,20 +27,32 @@ export function emptyDraft(category = '') {
     check: 'off',
     timing: 'whenever',
     need: 'bring',
-    location: '',
+    location,
+    defaultLocation: location,
     notes: '',
   }
 }
 
-const TYPED = ['category', 'name', 'detail', 'quantity', 'unit', 'quantity_packed', 'location', 'notes']
+const TYPED = ['category', 'name', 'detail', 'quantity', 'unit', 'quantity_packed', 'notes']
 
 /** Nothing typed and every choice left at its default: skipped, not refused. */
 export function isBlank(draft) {
   const fresh = emptyDraft()
   return (
     TYPED.every((field) => !draft[field].trim()) &&
+    [draft.defaultLocation, ''].includes(draft.location.trim()) &&
     ['status', 'check', 'timing', 'need'].every((field) => draft[field] === fresh[field])
   )
+}
+
+/** The 取得地點 most of the list's items have, '' when none has one. On a tie,
+ * the one that comes first. */
+export function mostUsedLocation(items) {
+  const counts = new Map()
+  for (const { location } of items) {
+    if (location) counts.set(location, (counts.get(location) ?? 0) + 1)
+  }
+  return [...counts].reduce((best, next) => (next[1] > best[1] ? next : best), ['', 0])[0]
 }
 
 /** Which fields stop this row from saving, by field name. */

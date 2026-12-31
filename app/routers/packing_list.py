@@ -6,7 +6,7 @@ moves between kinds are allowed and what dropping a slot destroys live in
 the groups whole, in `app.services.domain.packing`.
 """
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy import select
@@ -14,7 +14,8 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.constants import Kind, Status, Usage
 from app.database import get_db
-from app.models import PackingList
+from app.models import PackingList, PackingListLink
+from app.models.link import link_rows
 from app.schemas.packing_list import (
     PackingListCreate,
     PackingListIndex,
@@ -93,8 +94,12 @@ def index(db: Session = Depends(get_db)):
         key=lambda row: (row.auto_saved_at, row.id),
         reverse=True,
     )
+    # Soonest departure first, undated last. The sort is stable, so lists that
+    # tie stay newest created first.
+    free = shelf(lambda row: row.kind == Kind.FREE and row.usage != Usage.PAST)
+    free.sort(key=lambda row: (row.departure_at is None, row.departure_at or date.min))
     return PackingListIndex(
-        free=shelf(lambda row: row.kind == Kind.FREE and row.usage != Usage.PAST),
+        free=free,
         auto_saved=[_summary(row) for row in auto_saved],
         saved=shelf(lambda row: row.kind == Kind.SAVED),
         templates=shelf(lambda row: row.kind == Kind.TEMPLATE),
@@ -110,7 +115,9 @@ def create(payload: PackingListCreate, db: Session = Depends(get_db)):
         if source is None:
             raise HTTPException(status_code=404, detail="List to copy from not found.")
 
-    packing_list = PackingList(**payload.model_dump(exclude={"copy_from_id"}))
+    fields = payload.model_dump(exclude={"copy_from_id"})
+    links = link_rows(PackingListLink, fields.pop("links"))
+    packing_list = PackingList(**fields, links=links)
     db.add(packing_list)
     db.flush()
 
@@ -151,6 +158,8 @@ def update(list_id: int, payload: PackingListUpdate, db: Session = Depends(get_d
     except AutoSaveFull as full:
         raise HTTPException(status_code=409, detail=_refusal(full.slot)) from None
 
+    if "links" in changes:
+        packing_list.links = link_rows(PackingListLink, changes.pop("links"))
     for field, value in changes.items():
         setattr(packing_list, field, value)
 

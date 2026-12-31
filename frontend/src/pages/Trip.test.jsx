@@ -39,6 +39,8 @@ const leg = (id, fields = {}) => ({
   collected: false,
   booking_code: null,
   notes: null,
+  content: null,
+  links: [],
   packing_list_id: null,
   packing_list_name: null,
   has_booked: true,
@@ -53,6 +55,7 @@ const tripWith = (legs) => ({
   id: 1,
   name: '東京',
   notes: null,
+  links: [],
   kind: 'free',
   usage: 'unused',
   auto_saved_at: null,
@@ -174,15 +177,17 @@ async function chooseMenuOpen(card) {
 const menuLabels = () => [...document.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent)
 
 describe('+ 新增備案', () => {
-  it("starts from the entry's places and departure, and no arrival", async () => {
+  it("starts from the entry's places and both its times", async () => {
     await render(tripWith([leg(1)]))
     await press(buttonNamed(backupsSection(), '+ 新增備案'))
     await setValue(backupsSection().querySelector('select[aria-label="類型"]'), 'other')
 
     expect(backupsSection().querySelector('input[aria-label="起點"]').value).toBe('台北')
     expect(backupsSection().querySelector('input[aria-label="終點"]').value).toBe('東京')
-    expect(backupsSection().querySelector('input[aria-label="出發時間"]').value).toBe('2026-10-01T09:30')
-    expect(backupsSection().querySelector('input[aria-label="抵達時間"]').value).toBe('')
+    const value = (label) => backupsSection().querySelector(`input[aria-label="${label}"]`).value
+    expect(['出發日期', '出發時間', '抵達日期', '抵達時間'].map(value)).toEqual([
+      '2026-10-01', '09:30', '2026-10-01', '13:00',
+    ])
   })
 
   it('leaves + 新增一段 empty', async () => {
@@ -241,4 +246,119 @@ describe("a backup's places", () => {
     await render(tripWith([leg(1, { backups: [leg(2, { backup_of_id: 1 })] })]))
     expect(container.querySelector('article h3').textContent).toContain('台北')
   })
+})
+
+const dialog = () => document.querySelector('[role="dialog"]')
+const radio = (text) =>
+  [...container.querySelectorAll('[role="radio"]')].find((button) => button.textContent === text)
+const patches = (fetchStub) =>
+  fetchStub.mock.calls
+    .filter(([, options]) => options?.method === 'PATCH')
+    .map(([url, options]) => [url, JSON.parse(options.body)])
+
+describe('changing the shape', () => {
+  it('asks first even when nothing can be lost, and does nothing on 取消', async () => {
+    const fetchStub = await render(tripWith([leg(1)]))
+    await press(radio('來回'))
+    expect(dialog().textContent).toContain('從單程改成來回')
+    expect(dialog().querySelector('.text-danger')).toBeNull()
+    await press(buttonNamed(dialog(), '取消'))
+    expect(patches(fetchStub)).toEqual([])
+
+    await press(radio('多日'))
+    await press(buttonNamed(dialog(), '改成多日'))
+    expect(patches(fetchStub)).toEqual([['/api/trips/1', { shape: 'multi_day', shape_confirmed: true }]])
+  })
+
+  it('warns in red from 來回 to 單程, with nothing in 回程', async () => {
+    await render({ ...tripWith([leg(1, { section: 'outbound' })]), shape: 'round_trip' })
+    await press(radio('單程'))
+    expect(dialog().querySelector('.text-danger').textContent).toContain('刪除')
+  })
+
+  it('asks a trip with no times for its first day', async () => {
+    const fetchStub = await render(tripWith([leg(1, { departs_at: null, arrives_at: null })]))
+    await press(radio('多日'))
+    expect(buttonNamed(dialog(), '改成多日').disabled).toBe(true)
+    await setValue(dialog().querySelector('input[type="date"]'), '2026-10-01')
+    await press(buttonNamed(dialog(), '改成多日'))
+    expect(patches(fetchStub)[0][1].start_date).toBe('2026-10-01')
+  })
+})
+
+describe('the dates of an entry', () => {
+  const field = (label) => container.querySelector(`input[aria-label="${label}"]`)
+  const edit = () => press(container.querySelector('button[aria-label="編輯時間"]'))
+
+  it('gives an empty end the date the start is given', async () => {
+    await render(tripWith([leg(1, { departs_at: null, arrives_at: null })]))
+    await edit()
+    await setValue(field('出發日期'), '2026-10-03')
+    expect(field('抵達日期').value).toBe('2026-10-03')
+    await press(buttonNamed(container, '儲存'))
+    expect(container.querySelector('article [role="alert"]').textContent).toBe('出發要有日期和時間')
+  })
+
+  it('offers to move a set end by the same number of days, and moves it only then', async () => {
+    const fetchStub = await render(tripWith([leg(1, { arrives_at: '2026-10-02T01:00:00Z' })]))
+    await edit()
+    await setValue(field('出發日期'), '2026-10-05')
+    expect(field('抵達日期').value).toBe('2026-10-02')
+    // Changed again before answering: the distance is still the first one.
+    await setValue(field('出發日期'), '2026-10-08')
+    expect(container.querySelector('[role="status"]').textContent).toContain('10/09')
+    await press(buttonNamed(container, '一起移'))
+    expect(field('抵達日期').value).toBe('2026-10-09')
+    await press(buttonNamed(container, '儲存'))
+    expect(patches(fetchStub)[0][1]).toEqual({
+      departs_at: '2026-10-08T09:30:00+08:00', arrives_at: '2026-10-09T09:00:00+08:00',
+    })
+  })
+})
+
+describe('the 24-hour picker', () => {
+  it('lists 00 to 23 and 00 to 59 once each, and sets the time', async () => {
+    await render(tripWith([leg(1)]))
+    await press(container.querySelector('button[aria-label="編輯時間"]'))
+    const input = container.querySelector('input[aria-label="出發時間"]')
+    await press(input)
+    const column = (part) => [
+      ...container.querySelectorAll(`[aria-label="出發時間：${part}"] [role="option"]`),
+    ]
+    expect([column('時')[0].textContent, column('時').length]).toEqual(['00', 24])
+    expect([column('分')[0].textContent, column('分').length]).toEqual(['00', 60])
+    await press(column('時')[18])
+    await press(column('分')[5])
+    expect(input.value).toBe('18:05')
+    expect(column('時')).toEqual([])
+  })
+})
+
+it('saves links under 備註 and shows them by their title', async () => {
+  const links = [{ url: 'https://example.invalid/map', title: '地圖' }]
+  const fetchStub = await render({ ...tripWith([leg(1, { links })]) })
+  expect(container.querySelector('article a[title="https://example.invalid/map"]').textContent).toBe('地圖')
+  await press(buttonNamed(container, '+ 連結'))
+  await setValue(container.querySelector('input[aria-label="連結 1"]'), 'https://example.invalid/t')
+  await press(buttonNamed(container, '儲存'))
+  expect(patches(fetchStub)).toEqual([
+    ['/api/trips/1', { links: [{ url: 'https://example.invalid/t', title: null }] }],
+  ])
+})
+
+it('shows what is not done yet in red', async () => {
+  await render(tripWith([leg(1)]))
+  expect(radio('未買票').className).toContain('text-danger')
+  expect(buttonNamed(container, '未訂票').className).toContain('text-danger')
+})
+
+it('lists 去程 and 回程 in 目錄, by title when there is one', async () => {
+  const legs = [leg(1, { section: 'outbound' })]
+  await render({ ...tripWith(legs), shape: 'round_trip', outbound_title: '去東京' })
+  const rows = [...container.querySelectorAll('nav[aria-label="目錄"] button')]
+  expect(rows.map((row) => row.textContent)).toEqual(['去東京10/01', '回程'])
+  const scrolled = vi.fn()
+  container.querySelector('section[aria-label="回程"]').scrollIntoView = scrolled
+  await press(rows[1])
+  expect(scrolled).toHaveBeenCalled()
 })

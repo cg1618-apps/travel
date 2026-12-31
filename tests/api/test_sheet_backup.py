@@ -19,6 +19,7 @@ from app.models import (
     NoteLink,
     PackingItem,
     PackingList,
+    PackingListLink,
     TransportDeparture,
     TransportNote,
     TransportNoteLink,
@@ -27,6 +28,8 @@ from app.models import (
     Trip,
     TripDay,
     TripLeg,
+    TripLegLink,
+    TripLink,
 )
 from app.routers.backup import get_sheet_client
 from app.services.sheet_backup import client as sheet_client
@@ -140,6 +143,17 @@ def seeded(db_session):
     db.flush()
     db.add(TripLeg(trip_id=plan.id, backup_of_id=museum.id, entry_type="spot", place="動物園",
                    has_booked=False, has_paid=False, has_collected=False, has_booking_code=False))
+    db.add(TripLeg(trip_id=plan.id, day_id=second.id, position=1, entry_type="meal", place="一蘭",
+                   content="味噌拉麵", has_booked=False, has_paid=False, has_collected=False,
+                   has_booking_code=False))
+    db.add_all([
+        PackingListLink(list_id=going.id, url="https://example.invalid/l1", title="天氣", position=0),
+        PackingListLink(list_id=going.id, url="https://example.invalid/l2", position=1),
+        TripLink(trip_id=trip.id, url="https://example.invalid/t1", position=0),
+        TripLink(trip_id=trip.id, url="https://example.invalid/t2", title="地圖", position=1),
+        TripLegLink(leg_id=museum.id, url="https://example.invalid/e1", title="門票", position=0),
+        TripLegLink(leg_id=museum.id, url="https://example.invalid/e2", position=1),
+    ])
     grouped = Note(group_name="住宿", title="訂房", description="第一行\n第二行", position=0)
     loose = Note(title="雜記", position=1)
     db.add_all([grouped, loose])
@@ -240,10 +254,12 @@ def test_after_a_restore_new_rows_take_fresh_ids(seeded, sheets):
     an_option = before["transport_option"][0]["id"]
     a_note = before["transport_note"][0]["id"]
     a_plain_note = before["note"][0]["id"]
+    a_leg = before["trip_leg"][0]["id"]
     new = {
         "label_option": LabelOption(kind="bag", value="背包"),
         "packing_list": PackingList(name="新"),
         "packing_item": PackingItem(list_id=a_list, name="新"),
+        "packing_list_link": PackingListLink(list_id=a_list, url="https://example.invalid/new"),
         "transport_route": TransportRoute(from_place="a", to_place="b"),
         "transport_option": TransportOption(route_id=a_route, mode="新"),
         "transport_departure": TransportDeparture(option_id=an_option, day_type="holiday",
@@ -253,6 +269,8 @@ def test_after_a_restore_new_rows_take_fresh_ids(seeded, sheets):
         "note": Note(title="新"),
         "note_link": NoteLink(note_id=a_plain_note, url="https://example.invalid/new"),
         "trip": Trip(name="新"),
+        "trip_link": TripLink(trip_id=a_trip, url="https://example.invalid/new"),
+        "trip_leg_link": TripLegLink(leg_id=a_leg, url="https://example.invalid/new"),
         "trip_day": TripDay(trip_id=a_trip, position=0),
         "trip_leg": TripLeg(trip_id=a_trip, from_place="a", to_place="b",
                             departs_at=NOW, arrives_at=NOW + timedelta(hours=1)),
@@ -319,7 +337,7 @@ def test_a_missing_restore_tab_is_refused(seeded, fake, sheets):
     fake.tabs.remove(fake.tab("Trip Leg"))
     with pytest.raises(RestoreRefused, match="Trip Leg"):
         run_restore(seeded, sheets, replace=True)
-    assert counts(seeded)["trip_leg"] == 8
+    assert counts(seeded)["trip_leg"] == 9
 
 
 def test_a_bad_cell_is_refused_naming_tab_row_and_column(seeded, fake, sheets):
@@ -401,7 +419,7 @@ def test_one_empty_table_among_full_ones_backs_up_as_a_header_only_tab(seeded, f
     result = run_backup(seeded, sheets, now=NOW)
     assert result.rows["transport_route"] == 0
     assert fake.tab("Transport Route").values() == [list(TransportRoute.__table__.c.keys())]
-    assert len(fake.tab("Trip Leg").values()) == 9
+    assert len(fake.tab("Trip Leg").values()) == 10
 
 
 # --- the readable tabs ------------------------------------------------------------
@@ -461,6 +479,7 @@ def test_a_trip_tab_shows_taipei_times_and_the_linked_list(seeded, fake, sheets)
     rows = fake.tab("行程 · 彰化 ⇄ 台北").values()
     assert ["準備", "未準備完成"] in rows
     assert ["車票", "未買票"] in rows
+    assert ["備註", "中秋\nhttps://example.invalid/t1 地圖 https://example.invalid/t2"] in rows
     first = next(r for r in rows if r and r[0] == "台北車站")
     assert first[2] == "2026-10-03 00:30"
     assert first[4] == "其他"
@@ -504,14 +523,17 @@ def test_a_multi_day_tab_has_a_block_per_day(seeded, fake, sheets):
     rows = fake.tab("行程 · 多日").values()
     first, second = rows.index(["Day 1 · 2026-12-20"]), rows.index(["Day 2 · 2026-12-21", "上野"])
     assert rows[first + 1] == ["備註", "早起"]
-    assert rows[first + 2][-3:] == ["同行", "房型", "房號"]
+    assert rows[first + 2][-4:] == ["同行", "房型", "房號", "內容"]
     museum, zoo, hotel = rows[first + 3:first + 6]
     assert (museum[0], museum[4], museum[17]) == ("博物館", "景點", "小明")
+    assert museum[15] == "門票 https://example.invalid/e1 https://example.invalid/e2"
     assert zoo[0] == "備案：動物園"
     assert (hotel[0], hotel[2], hotel[4]) == ("旅館", "2026-12-20 18:00", "住宿")
     assert (str(hotel[9]), hotel[11], hotel[14]) == ("3000", "-", "0456")
     assert hotel[18:] == ["雙人房", "0808"]
     assert rows[second + 3][:2] == ["上野", "成田"]
+    ramen = rows[second + 4]
+    assert (ramen[0], ramen[4], ramen[20]) == ("一蘭", "用餐", "味噌拉麵")
 
 
 def test_the_transport_tab_marks_irregular_departures(seeded, fake, sheets):
@@ -550,7 +572,7 @@ def test_post_backup_answers_tabs_rows_and_time(api, seeded):
     response = api.post("/api/backup")
     assert response.status_code == 200
     body = response.json()
-    assert body["rows"]["trip_leg"] == 8
+    assert body["rows"]["trip_leg"] == 9
     assert body["tabs"] >= 12
     assert datetime.fromisoformat(body["backed_up_at"]).tzinfo is not None
 

@@ -8,12 +8,12 @@ the entries on it by the same number of days, backups included.
 Nothing here raises `HTTPException`; `DayRefused` carries the 422's message.
 """
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import date, datetime, timedelta
 
 from sqlalchemy.orm import Session
 
-from app.constants import TAIPEI, EntryType, Leg, TripShape
+from app.constants import TAIPEI, Leg, TripShape
 from app.models import Trip, TripDay, TripLeg
 
 MAX_DAYS = 60
@@ -113,60 +113,77 @@ def check_day_count(count: int) -> None:
         raise DayRefused(f"A trip has 1 to {MAX_DAYS} days; this would make {count}.")
 
 
-# --- becoming multi-day, and going back ---------------------------------------------
+# --- becoming multi-day -------------------------------------------------------------
+
+
+def joined(texts: Iterable[str | None], separator: str) -> str | None:
+    """The texts that say something, as one; None when none does."""
+    return separator.join(text.strip() for text in texts if text and text.strip()) or None
+
+
+def _days_of(entries: Sequence[TripLeg]) -> list[date]:
+    return [taipei_day(entry_time(leg)) for leg in entries if entry_time(leg)]
+
+
+def _section_dates(trip: Trip, start_date: date | None) -> tuple[date, date]:
+    """The day 去程 becomes and the day 回程 becomes; the same day on a one-way
+    trip, which has only the one part.
+
+    Each is its earliest entry's day. With no dated entry, 回程 is the day after
+    去程's last, and 去程 the day before 回程. `start_date` is used only when no
+    entry of the trip has a time.
+    """
+    back = [leg for leg in trip.legs if leg.section == Leg.RETURN]
+    out_days = _days_of([leg for leg in trip.legs if leg.section != Leg.RETURN])
+    back_days = _days_of(back)
+    if out_days:
+        outbound = min(out_days)
+    elif back_days:
+        outbound = min(back_days) - timedelta(days=1)
+    elif start_date is not None:
+        outbound = start_date
+    else:
+        raise DayRefused("start_date is required to make a trip with no dated entries multi-day.")
+    if trip.shape != TripShape.ROUND_TRIP:
+        return outbound, outbound
+    if back_days:
+        return outbound, min(back_days)
+    return outbound, max(out_days, default=outbound) + timedelta(days=1)
 
 
 def become_multi_day(db: Session, trip: Trip, start_date: date | None) -> None:
-    """Sort the entries into days by date, undated ones at the end of Day 1.
+    """Sort the entries into days by date. Nothing is lost.
 
-    The days run from the earliest entry's to the last one's; `start_date` is
-    used only when no entry has a time. Checks before it writes."""
-    timed = sorted((leg for leg in trip.legs if entry_time(leg)), key=lambda leg: (entry_time(leg), leg.id))
-    if timed:
-        first, last = taipei_day(entry_time(timed[0])), taipei_day(entry_time(timed[-1]))
-    elif start_date is not None:
-        first = last = start_date
-    else:
-        raise DayRefused("start_date is required to make a trip with no dated entries multi-day.")
+    去程 is Day 1 and 回程 the day it is really on, else Day 2; each day takes
+    that part's title, remark and undated entries, and both when the two are on
+    one day. Checks before it writes."""
+    outbound, back = _section_dates(trip, start_date)
+    dates = [*_days_of(trip.legs), outbound, back]
+    first, last = min(dates), max(dates)
     check_day_count((last - first).days + 1)
 
+    timed = sorted((leg for leg in trip.legs if entry_time(leg)), key=lambda leg: (entry_time(leg), leg.id))
     untimed = sorted((leg for leg in trip.legs if not entry_time(leg)), key=lambda leg: leg.id)
+    texts = [
+        (outbound, trip.outbound_title, trip.outbound_notes),
+        (back, trip.return_title, trip.return_notes),
+    ]
     trip.shape = TripShape.MULTI_DAY
     trip.start_date = first
+    trip.outbound_title = trip.outbound_notes = trip.return_title = trip.return_notes = None
     days = [TripDay(position=i) for i in range((last - first).days + 1)]
     trip.days = days
     db.flush()
     for day in days:
+        day.title = joined((title for on, title, _ in texts if on == day.date), " / ")
+        day.notes = joined((notes for on, _, notes in texts if on == day.date), "\n")
         on_day = [leg for leg in timed if taipei_day(entry_time(leg)) == day.date]
-        if day.position == 0:
-            on_day += untimed
+        on_day += [
+            leg for leg in untimed
+            if (back if leg.section == Leg.RETURN else outbound) == day.date
+        ]
         for position, leg in enumerate(on_day):
-            leg.section, leg.day_id, leg.position = None, day.id, position
-
-
-def leave_multi_day(db: Session, trip: Trip, shape: TripShape) -> None:
-    """Drop the days. Refused while something would be lost or hidden."""
-    places = sum(1 for leg in trip.legs if leg.entry_type != EntryType.TRANSPORT)
-    written = sum(1 for day in trip.days if _filled(day.title) or _filled(day.notes))
-    blocking = []
-    if places:
-        blocking.append(f"{places} {'entry is a spot or sleep' if places == 1 else 'entries are spots or sleeps'}")
-    if written:
-        blocking.append(f"{written} {'day has' if written == 1 else 'days have'} a title or remark")
-    if blocking:
-        raise DayRefused(
-            f"Cannot make the trip {shape.value.replace('_', '-')}: {'; '.join(blocking)}. Delete them first."
-        )
-    section = Leg.OUTBOUND if shape == TripShape.ROUND_TRIP else None
+            leg.day_id, leg.position = day.id, position
+    # Only now: which part an entry was in decided its day.
     for leg in trip.legs:
-        leg.day_id, leg.position, leg.section = None, None, section
-    # The entries let go of their days before the days are deleted: the
-    # foreign key cascades.
-    db.flush()
-    trip.days = []
-    trip.shape = shape
-    trip.start_date = None
-
-
-def _filled(value: str | None) -> bool:
-    return bool(value and value.strip())
+        leg.section = None

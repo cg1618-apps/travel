@@ -1,5 +1,5 @@
 """The suggestions behind the free-text fields - category, bag, location and
-ticket type: listing them, tidying them, pruning them.
+ticket type: listing them, adding, renaming and pruning them.
 
 These are suggestions, not references. Everything here follows from that one
 fact - see `docs/business-rules.md`.
@@ -7,17 +7,19 @@ fact - see `docs/business-rules.md`.
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.constants import LabelKind
 from app.database import get_db
 from app.models import LabelOption
-from app.schemas.label_option import LabelOptionResponse, LabelOptionUpdate
-from app.services.domain.labels import count_using, rename_option
+from app.schemas.label_option import LabelOptionCreate, LabelOptionResponse, LabelOptionUpdate
+from app.services.domain.labels import count_using, remember_label, rename_option
 
 router = APIRouter(prefix="/api/label-options", tags=["Common options"])
 
 NOT_FOUND = "Option not found."
+ALREADY_THERE = "That option already exists."
 
 
 def _get(db: Session, option_id: int) -> LabelOption:
@@ -43,6 +45,27 @@ def index(kind: LabelKind | None = None, db: Session = Depends(get_db)):
     ]
 
 
+def _find(db: Session, kind: str, value: str) -> LabelOption | None:
+    return db.execute(
+        select(LabelOption).where(LabelOption.kind == kind, LabelOption.value == value)
+    ).scalar_one_or_none()
+
+
+@router.post("", response_model=LabelOptionResponse, status_code=201)
+def create(payload: LabelOptionCreate, db: Session = Depends(get_db)):
+    """Add a suggestion by hand, before anything uses it. A value that is
+    already one is a 409; the unique constraint holds the same under a race."""
+    if _find(db, payload.kind, payload.value) is not None:
+        raise HTTPException(status_code=409, detail=ALREADY_THERE)
+    try:
+        remember_label(db, payload.kind, payload.value)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=ALREADY_THERE) from None
+    return _as_response(db, _find(db, payload.kind, payload.value))
+
+
 @router.patch("/{option_id}", response_model=LabelOptionResponse)
 def update(option_id: int, payload: LabelOptionUpdate, db: Session = Depends(get_db)):
     option = _get(db, option_id)
@@ -60,11 +83,7 @@ def update(option_id: int, payload: LabelOptionUpdate, db: Session = Depends(get
         kind, new_value = option.kind, changes["value"]
         rename_option(db, option, new_value)
         db.commit()
-        option = db.execute(
-            select(LabelOption).where(
-                LabelOption.kind == kind, LabelOption.value == new_value
-            )
-        ).scalar_one()
+        option = _find(db, kind, new_value)
     else:
         db.commit()
         db.refresh(option)

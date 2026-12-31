@@ -33,7 +33,8 @@ def blank_is_null(value: str | None) -> str | None:
 
 
 class NoteLinkFields(BaseModel):
-    """One link on a note, in either direction: a URL and an optional title."""
+    """One link, in either direction: a URL and an optional title. On a note, a
+    packing list, a trip or a trip's entry."""
 
     url: str
     title: str | None = None

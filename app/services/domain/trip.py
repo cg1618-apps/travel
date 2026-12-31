@@ -6,15 +6,15 @@ Nothing here raises `HTTPException`. The router decides what a refusal looks
 like over HTTP; these functions only answer questions and perform changes.
 """
 
-from collections.abc import Mapping
 from datetime import date, datetime, time, timedelta
 
 from sqlalchemy.orm import Session
 
-from app.constants import TAIPEI, Leg, TicketStatus, TripShape
-from app.models import Trip, TripDay, TripLeg
+from app.constants import TAIPEI, EntryType, Leg, TicketStatus, TripShape
+from app.models import Trip, TripDay, TripLeg, TripLegLink, TripLink
+from app.models.link import link_rows
 from app.services.domain.leg_types import unticked_labels
-from app.services.domain.trip_days import become_multi_day, leave_multi_day
+from app.services.domain.trip_days import become_multi_day, joined
 
 
 def earliest_departure(trip: Trip) -> datetime | None:
@@ -86,6 +86,10 @@ _STAYS_WITH_THE_ROW = frozenset(
 )
 
 
+def _link_values(links) -> list[dict]:
+    return [{"url": link.url, "title": link.title} for link in links]
+
+
 def promote_backup(backup: TripLeg, entry: TripLeg) -> None:
     """Make `backup`'s option the main one, and `entry`'s option its backup.
 
@@ -100,70 +104,108 @@ def promote_backup(backup: TripLeg, entry: TripLeg) -> None:
             held = getattr(entry, column.name)
             setattr(entry, column.name, getattr(backup, column.name))
             setattr(backup, column.name, held)
+    held = _link_values(entry.links)
+    entry.links = link_rows(TripLegLink, _link_values(backup.links))
+    backup.links = link_rows(TripLegLink, held)
 
 
 # --- the shape ------------------------------------------------------------------
 
 
-class ShapeRefused(ValueError):
-    """Changing the shape would hide something. The message is the 422's."""
+class ShapeUnconfirmed(ValueError):
+    """The new shape has nowhere for something the trip holds, and nobody has
+    agreed to delete it. The message is the 409's."""
 
 
-def section_for(trip: Trip, section: str | None) -> str | None:
-    """The section an entry of this trip is stored in: null on any trip
+def section_in(shape: TripShape, section: str | None) -> str | None:
+    """The section an entry of a trip this shape is stored in: null on any trip
     but a round one whatever was sent, 去程 on a round trip unless 回程 was sent."""
-    if trip.shape != TripShape.ROUND_TRIP:
+    if shape != TripShape.ROUND_TRIP:
         return None
     return section or Leg.OUTBOUND
 
 
-def _filled(value: str | None) -> bool:
-    return bool(value and value.strip())
+def _filled(*texts: str | None) -> bool:
+    return any(text and text.strip() for text in texts)
 
 
-def apply_shape(db: Session, trip: Trip, shape: TripShape, texts: Mapping[str, str | None],
-                start_date: date | None) -> None:
+def _counted(count: int, one: str, many: str) -> str:
+    return f"{count} {one if count == 1 else many}"
+
+
+def shape_losses(trip: Trip, shape: TripShape) -> list[str]:
+    """What the trip would lose by becoming `shape`; empty when nothing.
+
+    Transport is never lost: every shape has room for it. Only 多日 has spots,
+    meals and sleeps, and 單程 has no parts to carry a title or a remark.
+    """
+    losses = []
+    if trip.shape == TripShape.MULTI_DAY:
+        places = sum(1 for leg in trip.legs if leg.entry_type != EntryType.TRANSPORT)
+        if places:
+            losses.append(_counted(places, "spot, meal or sleep", "spots, meals or sleeps"))
+        parts, one, many = [(d.title, d.notes) for d in trip.days], "day's", "days'"
+    else:
+        parts = [(trip.outbound_title, trip.outbound_notes), (trip.return_title, trip.return_notes)]
+        one, many = "section's", "sections'"
+    written = sum(1 for texts in parts if _filled(*texts))
+    # A one-way trip has no parts of its own, so has none to lose.
+    if shape == TripShape.ONE_WAY and written:
+        losses.append(f"{_counted(written, one, many)} title or remark")
+    return losses
+
+
+def apply_shape(
+    db: Session, trip: Trip, shape: TripShape, start_date: date | None, *, confirmed: bool
+) -> None:
     """Turn the trip into 單程, 來回 or 多日, moving its entries to match.
 
-    `texts` are the sections' titles and remarks as the same request leaves
-    them, so a body that clears them and changes the shape in one go is
-    allowed. Refuses (ShapeRefused, DayRefused) while something would be lost
-    or hidden; checks before it writes. `start_date` is what 多日 starts on when
-    no entry has a time.
+    Raises ShapeUnconfirmed when something would be deleted and `confirmed` is
+    false, and DayRefused when the days cannot be made; checks before it
+    writes. `start_date` is what 多日 starts on when no entry has a time.
     """
     if shape == trip.shape:
         return
-    if trip.shape == TripShape.MULTI_DAY:
-        leave_multi_day(db, trip, shape)
-        return
-    if trip.shape == TripShape.ROUND_TRIP:
-        _check_leaving_sections(trip, shape, texts)
+    losses = shape_losses(trip, shape)
+    if losses and not confirmed:
+        raise ShapeUnconfirmed(
+            f"Making the trip {shape.replace('_', '-')} would delete {' and '.join(losses)}. "
+            "Confirm to go ahead."
+        )
     if shape == TripShape.MULTI_DAY:
         become_multi_day(db, trip, start_date)
         return
-    for leg in trip.legs:
-        leg.section = Leg.OUTBOUND if shape == TripShape.ROUND_TRIP else None
+    if trip.shape == TripShape.MULTI_DAY:
+        _leave_days(db, trip, shape)
+    else:
+        for leg in trip.legs:
+            leg.section = section_in(shape, None)
+    if shape == TripShape.ONE_WAY:
+        trip.outbound_title = trip.outbound_notes = trip.return_title = trip.return_notes = None
     trip.shape = shape
 
 
-def _check_leaving_sections(trip: Trip, shape: TripShape, texts: Mapping[str, str | None]) -> None:
-    """One-way hides 回程; multi-day hides both sections' titles and remarks,
-    but takes the entries of both."""
-    blocking = []
-    if shape == TripShape.ONE_WAY:
-        in_return = sum(1 for leg in trip.legs if leg.section == Leg.RETURN)
-        if in_return:
-            blocking.append(
-                f"{in_return} {'entry is' if in_return == 1 else 'entries are'} in the return"
-            )
-    elif _filled(texts["outbound_title"]) or _filled(texts["outbound_notes"]):
-        blocking.append("the outbound has a title or remark")
-    if _filled(texts["return_title"]) or _filled(texts["return_notes"]):
-        blocking.append("the return has a title or remark")
-    if blocking:
-        raise ShapeRefused(
-            f"Cannot make the trip {shape.replace('_', '-')}: {'; '.join(blocking)}. Move or delete them first."
-        )
+def _leave_days(db: Session, trip: Trip, shape: TripShape) -> None:
+    """Drop the days, and the spots, meals and sleeps only they can hold.
+
+    On a round trip Day 1 becomes 去程 and every later day 回程, their titles
+    and remarks joined.
+    """
+    first, *later = trip.days
+    trip.outbound_title, trip.outbound_notes = first.title, first.notes
+    trip.return_title = joined((day.title for day in later), " / ")
+    trip.return_notes = joined((day.notes for day in later), "\n")
+    for leg in list(trip.legs):
+        if leg.entry_type != EntryType.TRANSPORT:
+            db.delete(leg)
+            continue
+        leg.section = section_in(shape, Leg.OUTBOUND if leg.day_id == first.id else Leg.RETURN)
+        leg.day_id, leg.position = None, None
+    # The entries let go of their days before the days are deleted: the
+    # foreign key cascades.
+    db.flush()
+    trip.days = []
+    trip.start_date = None
 
 
 # --- copying --------------------------------------------------------------------
@@ -176,7 +218,7 @@ def needs_start_date(source: Trip) -> bool:
 
 
 def copy_legs(db: Session, source: Trip, target: Trip, start_date: date | None) -> list[dict]:
-    """Copy `source`'s days and legs onto `target`: definition carries, state resets.
+    """Copy `source`'s links, days and legs onto `target`: definition carries, state resets.
 
     Every timed leg moves by the whole days between `start_date` and the
     Taipei calendar day the source starts on, so clock times
@@ -184,13 +226,14 @@ def copy_legs(db: Session, source: Trip, target: Trip, start_date: date | None) 
     whole-day shift never moves a clock time. With no start
     there is nothing to anchor a shift, and the times are copied unmoved.
 
-    Carried: the journey, its type, direction, ride type, label switches,
+    Carried: the journey, its links, its type, direction, ride type, label switches,
     section or day, place in the day, and backups, which copy the same way and move by the same days.
     Reset: booking state, the booking code, the seat and the room number, which belong to one
     booking. The packing-list link cannot carry - a list is linked from at most
     one leg - so it resets too, and the legs that had one are returned for the
     caller to report.
     """
+    target.links = link_rows(TripLink, _link_values(source.links))
     day_ids: dict[int | None, int | None] = {None: None}
     if source.days:
         copies = [TripDay(position=d.position, title=d.title, notes=d.notes) for d in source.days]
@@ -213,6 +256,7 @@ def copy_legs(db: Session, source: Trip, target: Trip, start_date: date | None) 
             from_place=leg.from_place,
             to_place=leg.to_place,
             place=leg.place,
+            content=leg.content,
             companions=leg.companions,
             room_type=leg.room_type,
             day_id=day_ids[leg.day_id],
@@ -232,6 +276,7 @@ def copy_legs(db: Session, source: Trip, target: Trip, start_date: date | None) 
             price=leg.price,
             ticket_type=leg.ticket_type,
             notes=leg.notes,
+            links=link_rows(TripLegLink, _link_values(leg.links)),
             # Reset: what was true of the old booking.
             booked=False,
             paid=False,

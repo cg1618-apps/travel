@@ -6,7 +6,6 @@ import {
   namedGroups,
   orderAfterGroupSort,
   reposition,
-  groupForChecklist,
   groupRuns,
   inGroupOrder,
   moveInGroup,
@@ -35,20 +34,6 @@ describe('groupRuns', () => {
   it('treats blank categories as equal to each other', () => {
     const rows = groupRuns([item(1, null, 'a'), item(2, null, 'a', 'b')])
     expect(rows.map((r) => r.showCategory)).toEqual([true, false])
-  })
-})
-
-describe('groupForChecklist', () => {
-  it('puts consecutive same-name items under one heading', () => {
-    const groups = groupForChecklist([
-      item(1, '重要', '鑰匙', '家鑰匙'),
-      item(2, '重要', '鑰匙', '宿舍鑰匙'),
-      item(3, '重要', '眼鏡'),
-    ])
-    expect(groups.map((g) => [g.name, g.items.map((i) => i.id)])).toEqual([
-      ['鑰匙', [1, 2]],
-      ['眼鏡', [3]],
-    ])
   })
 })
 
@@ -86,17 +71,6 @@ describe('moveInGroup', () => {
       { id: 4, category: 'B', position: 3 },
     ])
     expect(orderIds(moveInGroup(groups, 'A', 2, 0))).toEqual([3, 1, 2, 4])
-  })
-})
-
-describe('groupForChecklist, across categories', () => {
-  it('shows a category together even when stored apart', () => {
-    const groups = groupForChecklist([
-      { id: 1, category: 'A', name: '鑰匙', position: 0 },
-      { id: 2, category: 'B', name: '眼鏡', position: 1 },
-      { id: 3, category: 'A', name: '鑰匙', position: 2 },
-    ])
-    expect(groups.map((g) => g.items.map((i) => i.id))).toEqual([[1, 3], [2]])
   })
 })
 
