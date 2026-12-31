@@ -55,6 +55,14 @@ class PackingList(Base, TimestampMixin, KindMixin):
         order_by="PackingItem.position",
     )
 
+    #: 連結, under 備註.
+    links = relationship(
+        "PackingListLink",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="PackingListLink.position",
+    )
+
     trip_leg = relationship(
         "TripLeg", back_populates="packing_list", uselist=False, passive_deletes=True
     )

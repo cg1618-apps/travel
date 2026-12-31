@@ -59,13 +59,29 @@ export function notePayload({ title, description, links, group_name: group }) {
   const payload = {
     title: title.trim() || null,
     description: description.trim() || null,
-    links: links
-      .map((link) => ({ url: link.url.trim(), title: link.title.trim() || null }))
-      .filter((link) => link.url),
+    links: linksPayload(links),
   }
   if (group !== undefined) payload.group_name = group.trim() || null
   return payload
 }
+
+/**
+ * Links as form rows, one empty row when there are none. Keyed by a counter
+ * rather than by place, so removing or moving one input does not hand its
+ * neighbour's text to the wrong field.
+ */
+export const linkRowsOf = (links) =>
+  (links?.length ? links : [{ url: '' }]).map((link, key) => ({
+    key,
+    url: link.url,
+    title: link.title ?? '',
+  }))
+
+/** Link rows as the API takes them; a row with no address is dropped. */
+export const linksPayload = (links) =>
+  links
+    .map((link) => ({ url: link.url.trim(), title: link.title.trim() || null }))
+    .filter((link) => link.url)
 
 /** A link title typed with no URL: saving would silently drop it. */
 export const hasTitleWithoutUrl = (links) =>

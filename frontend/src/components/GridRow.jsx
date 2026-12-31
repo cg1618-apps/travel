@@ -1,6 +1,6 @@
 /**
- * One row of the sheet, and the status cell that is the only one a tap
- * changes without opening an editor.
+ * One row of the sheet, and the cell a tap changes without opening an editor:
+ * 打包狀態 and Double Check.
  *
  * Split out of `Grid.jsx` so the sheet file holds the table's shape — columns,
  * groups, filters, adding — and this one holds what a single row does. The
@@ -20,7 +20,6 @@ import { TIMINGS } from '../lib/timing'
 import {
   CHECK_FIELDS,
   CHECK_LABELS,
-  CHECK_STATES,
   NEED_LABELS,
   NEEDS,
   STATUS_LABELS,
@@ -28,7 +27,7 @@ import {
   checkState,
 } from '../lib/labels'
 import { itemTitle, rowActions } from '../lib/rowMenu'
-import { tapStatus } from '../lib/status'
+import { tapCheck, tapStatus } from '../lib/status'
 import { CHECK_TONES, NEED_TONES, STATUS_TONES, TIMING_TONES, toneClass, toneForText } from '../lib/tones'
 import { PackedCountCell, QuantityCell, SelectCell, TextAreaCell, TextCell } from './Cell'
 import { RowMenu } from './RowMenu'
@@ -38,10 +37,10 @@ const NEED_OPTIONS = ['', ...NEEDS]
 const NEED_OPTION_LABELS = { '': '—', ...NEED_LABELS }
 
 /**
- * Three stored, two tapped: a tap toggles 未打包 ⇄ 已打包 (and brings 不需打包
- * back to 未打包); 不需打包 itself is a long-press or the ⋯ menu away.
+ * Three stored, two tapped: a tap toggles the two that are progress, and the
+ * third - 不需打包, 不需確認 - is a long-press or the ⋯ menu away.
  */
-function StatusCell({ item, onPatch, onMenu }) {
+function TapCell({ label, title, struck = false, onTap, onMenu }) {
   const press = useLongPress(onMenu)
   return (
     <button
@@ -49,16 +48,16 @@ function StatusCell({ item, onPatch, onMenu }) {
       {...press.handlers}
       onClick={(event) => {
         if (press.consumeClick(event)) return
-        onPatch(item.id, { status: tapStatus(item.status) })
+        onTap()
       }}
-      aria-label={`${itemTitle(item)}：${STATUS_LABELS[item.status]}，點一下切換`}
+      aria-label={`${title}：${label}，點一下切換`}
       title="點一下切換，長按開啟選單"
       className={`w-full bg-transparent px-2 py-1.5 text-left text-sm select-none ${
-        item.status === 'no_need' ? 'line-through' : ''
+        struck ? 'line-through' : ''
       }`}
       style={{ minHeight: 0, WebkitTouchCallout: 'none' }}
     >
-      {STATUS_LABELS[item.status]}
+      {label}
     </button>
   )
 }
@@ -141,15 +140,20 @@ export function GridRow({
         />
       </td>
       <td className={`${cell} ${toneClass(STATUS_TONES[item.status])}`}>
-        <StatusCell item={item} onPatch={onPatch} onMenu={openMenu} />
+        <TapCell
+          label={STATUS_LABELS[item.status]}
+          title={itemTitle(item)}
+          struck={item.status === 'no_need'}
+          onTap={() => patch({ status: tapStatus(item.status) })}
+          onMenu={openMenu}
+        />
       </td>
       <td className={`${cell} ${toneClass(CHECK_TONES[checkState(item)])}`}>
-        <SelectCell
-          value={checkState(item)}
-          options={CHECK_STATES}
-          labels={CHECK_LABELS}
-          ariaLabel={`${itemTitle(item)}：Double Check`}
-          onCommit={(state) => patch(CHECK_FIELDS[state])}
+        <TapCell
+          label={CHECK_LABELS[checkState(item)]}
+          title={`${itemTitle(item)}：Double Check`}
+          onTap={() => patch(CHECK_FIELDS[tapCheck(checkState(item))])}
+          onMenu={openMenu}
         />
       </td>
       <td className={`${cell} ${toneClass(TIMING_TONES[item.timing])}`}>

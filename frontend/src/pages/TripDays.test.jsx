@@ -15,12 +15,12 @@ const entry = (id, day_id, position, fields) => ({
   from_place: null, to_place: null, place: null, companions: null, room_type: null,
   room_number: null, transport_type: null, direction: null, ride_type: null, service: null,
   service_number: null, seat: null, price: null, ticket_type: null, booked: false, paid: false,
-  collected: false, booking_code: null, notes: null, packing_list_id: null,
+  collected: false, booking_code: null, notes: null, content: null, links: [], packing_list_id: null,
   packing_list_name: null, has_booked: false, has_paid: false, has_collected: false,
   has_booking_code: false, departs_at: null, arrives_at: null, backups: [], ...fields,
 })
 const TRIP = {
-  id: 1, name: '東京', notes: null, kind: 'free', usage: 'unused', auto_saved_at: null,
+  id: 1, name: '東京', notes: null, links: [], kind: 'free', usage: 'unused', auto_saved_at: null,
   archive_note: null, done: false, ready: false, ticket_status: 'not_bought',
   shape: 'multi_day', start_date: '2026-12-20', outbound_title: null, outbound_notes: null,
   return_title: null, return_notes: null, created_at: '2026-09-01T00:00:00Z',
@@ -173,4 +173,44 @@ it('reorders and adds days from a day\'s menu', async () => {
   expect(calls[0]).toEqual(['PUT', '/api/trips/1/days/order', { ids: [12, 11, 13] }])
   await choose(day(2), '在後面新增一天')
   expect(calls[1]).toEqual(['POST', '/api/trips/1/days', { after_id: 12 }])
+})
+
+it('starts a new entry at the end of what comes before it', async () => {
+  await render()
+  await press(named(day(1), '+ 用餐'))
+  // The sleep ends on another day, so it counts from its check-in.
+  expect(day(1).querySelector('input[aria-label="開始時間"]').value).toBe('18:00')
+  await press(named(day(1), '取消'))
+  await choose(cards(1)[1], '在下面新增')
+  await press(named(cards(1)[1], '+ 用餐'))
+  await setValue(cards(1)[1].querySelector('input[aria-label="地點"]'), '一蘭')
+  await press(named(cards(1)[1], '新增'))
+  expect(calls[0][2]).toMatchObject({
+    entry_type: 'meal', place: '一蘭', after_id: 2, departs_at: at(20, '10:00'),
+  })
+})
+
+it('confirms before the first day moves everything', async () => {
+  await render()
+  const input = container.querySelector('input[type="date"]')
+  await setValue(input, '2026-12-23')
+  await key(input, 'Enter')
+  expect(calls).toEqual([])
+  const dialog = document.querySelector('[role="dialog"]')
+  expect(dialog.textContent).toContain('延後 3 天')
+  await press(named(dialog, '一起移動'))
+  expect(calls).toEqual([['PATCH', '/api/trips/1', { start_date: '2026-12-23' }]])
+})
+
+it('warns in red when leaving 多日', async () => {
+  await render()
+  await press([...container.querySelectorAll('[role="radio"]')].find((b) => b.textContent === '來回'))
+  expect(document.querySelector('[role="dialog"] .text-danger').textContent).toContain('景點、用餐和住宿')
+})
+
+it('has 內容 on a spot and not on a sleep', async () => {
+  await render()
+  const labels = (card) => [...card.querySelectorAll('dt')].map((dt) => dt.textContent)
+  expect(labels(cards(1)[1]).slice(-3)).toEqual(['內容', '備註', '連結'])
+  expect(labels(cards(1)[2])).not.toContain('內容')
 })

@@ -33,7 +33,7 @@ TIMING_LABELS = {
     "just_before": "出發前",
 }
 NEED_LABELS = {"need": "需要", "bring": "需帶", "buy": "需買"}
-ENTRY_TYPE_LABELS = {"spot": "景點", "lodging": "住宿"}
+ENTRY_TYPE_LABELS = {"spot": "景點", "meal": "用餐", "lodging": "住宿"}
 LEG_LABELS = {"outbound": "去程", "return": "回程"}
 ADVANCE_TICKET_LABELS = {True: "需要", False: "不需要"}
 KIND_LABELS = {"template": "範本", "saved": "保存", "free": "一般"}
@@ -115,6 +115,16 @@ def _text(value) -> str | int:
     return str(value)
 
 
+def links_text(links) -> str:
+    """`url url`, a titled one as `title url`."""
+    return " ".join(f"{link.title} {link.url}" if link.title else link.url for link in links)
+
+
+def remark_cell(row: PackingList | Trip | TripLeg) -> str:
+    """A 備註 cell: the remark, then its links on a line below."""
+    return "\n".join(text for text in [row.notes, links_text(row.links)] if text)
+
+
 def _tick(value: bool) -> str:
     return "✓" if value else ""
 
@@ -126,8 +136,8 @@ ITEM_HEADERS = ["類別", "項目", "細節", "需求", "數量", "已打包數�
 LEG_HEADERS = ["出發地點", "目的地", "出發時間", "抵達時間", "類型", "方向", "交通工具", "車號",
                "座位", "價錢", "車票類型", "已訂票", "已付款", "已取票", "訂票代碼", "備註",
                "打包清單"]
-#: A multi-day trip's: 出發地點 is also where a spot or a sleep is.
-DAY_HEADERS = [*LEG_HEADERS, "同行", "房型", "房號"]
+#: A multi-day trip's: 出發地點 is also where a spot, a meal or a sleep is.
+DAY_HEADERS = [*LEG_HEADERS, "同行", "房型", "房號", "內容"]
 TRANSPORT_HEADERS = ["目標起點", "目標終點", "交通工具", "提前買票", "方向", "起點", "終點",
                      "實際起點", "實際終點", "價錢", "時間", "班次間隔", "平日班次",
                      "假日班次", "路線圖", "時刻表", "即時動態", "備註"]
@@ -143,7 +153,7 @@ def list_matrix(packing_list: PackingList) -> list[list]:
         ["狀態", status_label(packing_list)],
         ["出發", departure.isoformat() if departure else ""],
         ["去程/回程", LEG_LABELS.get(packing_list.leg, "")],
-        ["備註", _text(packing_list.notes)],
+        ["備註", remark_cell(packing_list)],
         ["已處理", f"{settled} / {len(items)}"],
         [],
         ITEM_HEADERS,
@@ -207,7 +217,7 @@ def leg_row(leg: TripLeg) -> list:
         _label_cell(leg, "paid"),
         _label_cell(leg, "collected"),
         _text(leg.booking_code) if leg.has_booking_code else "",
-        _text(leg.notes),
+        remark_cell(leg),
         leg.packing_list.name if leg.packing_list else "",
     ]
 
@@ -218,7 +228,8 @@ def _leg_order(leg: TripLeg) -> tuple:
 
 
 def day_row(leg: TripLeg) -> list:
-    return [*leg_row(leg), _text(leg.companions), _text(leg.room_type), _text(leg.room_number)]
+    return [*leg_row(leg), _text(leg.companions), _text(leg.room_type), _text(leg.room_number),
+            _text(leg.content)]
 
 
 def _leg_rows(leg: TripLeg, row: Callable[[TripLeg], list] = leg_row) -> list[list]:
@@ -256,7 +267,7 @@ def trip_matrix(trip: Trip) -> list[list]:
         ["狀態", status_label(trip)],
         ["準備", DONE_LABEL if trip.done else NOT_DONE_LABEL],
         ["車票", TICKET_STATUS_LABELS[trip.ticket_status]],
-        ["備註", _text(trip.notes)],
+        ["備註", remark_cell(trip)],
     ]
     if trip.shape == TripShape.MULTI_DAY:
         return [*header, *_day_blocks(trip)]
@@ -294,8 +305,7 @@ def departures_text(option: TransportOption, day_type: str) -> str:
 def note_text(note: TransportNote) -> str:
     """`title · description · link link`: one route note on one line, its
     missing parts left out. A titled link reads `title url`."""
-    links = " ".join(f"{link.title} {link.url}" if link.title else link.url for link in note.links)
-    parts = [note.title, note.description, links]
+    parts = [note.title, note.description, links_text(note.links)]
     return " · ".join(part for part in parts if part)
 
 

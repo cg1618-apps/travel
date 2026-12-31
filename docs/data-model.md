@@ -23,6 +23,7 @@ the migration wins and this page is wrong.
 - [`trip`](#trip) — a named group of journeys
 - [`trip_day`](#trip_day) — one day of a multi-day trip
 - [`trip_leg`](#trip_leg) — one entry (一段) of a trip, and the list packed for it
+- [`packing_list_link`, `trip_link`, `trip_leg_link`](#packing_list_link-trip_link-trip_leg_link) — one link under a 備註
 - [`note`](#note) — a 筆記: a titled note, in a group
 - [`note_link`](#note_link) — one link on a 筆記
 
@@ -41,6 +42,9 @@ flowchart TD
     P -->|trip_id, ON DELETE CASCADE| Y["trip_day"]
     Y -->|day_id, ON DELETE CASCADE| G
     G -->|packing_list_id, ON DELETE SET NULL, unique| L
+    L -->|list_id, ON DELETE CASCADE| LL["packing_list_link"]
+    P -->|trip_id, ON DELETE CASCADE| PL["trip_link"]
+    G -->|leg_id, ON DELETE CASCADE| GL["trip_leg_link"]
     M["note"] -->|note_id, ON DELETE CASCADE| J["note_link"]
 ```
 
@@ -79,7 +83,7 @@ constraints.
 | `notes` | text | yes | | 備註, the planning remark. |
 | `archive_note` | text | yes | | 保存備註 — the remark written afterwards, separate from `notes`. Kept whatever the kind. |
 | `visibility` | text | no | `private` | `private`, `unlisted`, `public`. **Nothing reads this yet.** |
-| `created_at` | timestamptz | no | `now()` | Orders every index shelf but 自動保存, newest first (then highest `id`). Reads carry it; the leg picker shows its Taipei date and orders by it too. |
+| `created_at` | timestamptz | no | `now()` | Orders every index shelf but 自動保存, newest first (then highest `id`), 一般 after its departure date. Reads carry it; the leg picker shows its Taipei date and orders by it too. |
 | `updated_at` | timestamptz | no | `now()` | |
 
 **Constraints**
@@ -302,8 +306,8 @@ columns, with the same constraints, as on `packing_list`.
 | `ticket_status` | text | no | `not_bought` | 未買票 `not_bought`, 無需買票 `not_needed` or 已買票 `bought`. Only `not_bought` keeps the trip from ready. A copy starts `not_bought`. |
 | `shape` | text | no | `one_way` | 單程 `one_way`, 來回 `round_trip` or 多日 `multi_day`. A round trip's legs are in two sections (`trip_leg.section`); a multi-day trip's are on days (`trip_leg.day_id`). |
 | `start_date` | date | yes | | Day 1's date, a Taipei calendar day. Set exactly on a multi-day trip. |
-| `outbound_title` | text | yes | | 去程's title on a round trip. Kept, not shown, on a one-way trip. |
-| `outbound_notes` | text | yes | | 去程's remark on a round trip. Kept, not shown, on a one-way trip. |
+| `outbound_title` | text | yes | | 去程's title. Round trips only; leaving that shape clears all four. |
+| `outbound_notes` | text | yes | | 去程's remark. |
 | `return_title` | text | yes | | 回程's title. |
 | `return_notes` | text | yes | | 回程's remark. |
 | `visibility` | text | no | `private` | `private`, `unlisted`, `public`. A single trip is the thing expected to be shared. **Nothing reads this yet**, as with `packing_list.visibility`. |
@@ -357,17 +361,18 @@ entries alone. A backup is reached through `TripLeg.backups`.
 | `id` | integer | no | `serial` | |
 | `trip_id` | integer | no | | FK to `trip.id`, `ON DELETE CASCADE`. Indexed. |
 | `backup_of_id` | integer | yes | | FK to `trip_leg.id`, `ON DELETE CASCADE`. Indexed. Set on a 備案; one level only, which the API enforces. |
-| `entry_type` | text | no | `transport` | 交通 `transport`, 景點 `spot` or 住宿 `lodging`. Fixed once created, which the API enforces. Which fields each has is `app/services/domain/entry_types.py`. |
+| `entry_type` | text | no | `transport` | 交通 `transport`, 景點 `spot`, 用餐 `meal` or 住宿 `lodging`. Fixed once created, which the API enforces. Which fields each has is `app/services/domain/entry_types.py`. |
 | `day_id` | integer | yes | | FK to `trip_day.id`, `ON DELETE CASCADE`. Indexed. Set on every entry of a multi-day trip, null on any other trip and on a backup. |
 | `position` | integer | yes | | The entry's place in its day. Set exactly when `day_id` is. |
-| `place` | text | yes | | 地點, where a spot or a sleep is. |
-| `companions` | text | yes | | 同行, free text. Spots and sleeps only. |
+| `place` | text | yes | | 地點, where anything but transport is. |
+| `companions` | text | yes | | 同行, free text. Not on transport. |
+| `content` | text | yes | | 內容. Spots and meals only. |
 | `room_type`, `room_number` | text | yes | | 房型 and 房號. Sleeps only. |
-| `from_place` | text | yes Required on transport and null on a spot or a sleep. |
-| `to_place` | text | yes Required on transport and null on a spot or a sleep. |
+| `from_place` | text | yes | | Required on transport and null on any other kind. |
+| `to_place` | text | yes | | Required on transport and null on any other kind. |
 | `departs_at` | timestamptz | yes | | |
 | `arrives_at` | timestamptz | yes | | Never before `departs_at`. Set to `departs_at` by the API when only the departure is given. |
-| `transport_type` | text | yes | | 高鐵 `hsr`, 火車 `train`, 捷運 `metro`, 公車 `bus`, 客運 `coach`, 開車 `car`, 腳踏車 `bike`, 走路 `walk`, 飛機 `flight`, 船 `ship`, 其他 `other`. Decides the fields shown and the labels carried (`LEG_TYPES`, `business-rules.md`). Required on transport and null on a spot or a sleep. |
+| `transport_type` | text | yes | | 高鐵 `hsr`, 火車 `train`, 捷運 `metro`, 公車 `bus`, 客運 `coach`, 開車 `car`, 腳踏車 `bike`, 走路 `walk`, 飛機 `flight`, 船 `ship`, 其他 `other`. Decides the fields shown and the labels carried (`LEG_TYPES`, `business-rules.md`). Required on transport and null on any other kind. |
 | `direction` | text | yes | | 方向, free text. |
 | `ride_type` | text | yes | | 乘車類型 for `car` (`hail`, `own_car`, `car_rental`), 類型 for `bike` (`own_bike`, `youbike`, `moovo`, `bike_rental`). The CHECK is over the union; the API refuses a value that is not the entry's type's. |
 | `section` | text | yes | | 去程 `outbound` or 回程 `return` on a round trip; null on a one-way trip. |
@@ -402,10 +407,11 @@ pair's two lists belongs to which journey.
 | `ck_trip_leg_ride_type` | Null, or one of the seven ride types. |
 | `ck_trip_leg_section` | Null, `outbound` or `return`. |
 | `ck_trip_leg_backup_has_no_section_or_list` | `backup_of_id IS NULL OR (section IS NULL AND packing_list_id IS NULL)`. |
-| `ck_trip_leg_entry_type` | One of the three kinds. |
-| `ck_trip_leg_places_fit_entry_type` | Transport has `from_place`, `to_place` and `transport_type` and no `place` or `companions`; a spot or a sleep has a `place` and none of the other three. |
+| `ck_trip_leg_entry_type` | One of the four kinds. |
+| `ck_trip_leg_places_fit_entry_type` | Transport has `from_place`, `to_place` and `transport_type` and no `place` or `companions`; any other kind has a `place` and none of the other three. |
 | `ck_trip_leg_room_only_on_lodging` | `entry_type = 'lodging' OR (room_type IS NULL AND room_number IS NULL)`. |
-| `ck_trip_leg_spot_has_no_booking` | `entry_type <> 'spot' OR (price IS NULL AND booking_code IS NULL)`. |
+| `ck_trip_leg_spot_has_no_booking` | `entry_type NOT IN ('spot', 'meal') OR (price IS NULL AND booking_code IS NULL)`. |
+| `ck_trip_leg_content_only_on_spot_or_meal` | `entry_type IN ('spot', 'meal') OR content IS NULL`. |
 | `ck_trip_leg_position_iff_day` | `(day_id IS NULL) = (position IS NULL)`. |
 | `ck_trip_leg_day_has_no_section` | `day_id IS NULL OR section IS NULL`. |
 | `ck_trip_leg_backup_has_no_day` | `backup_of_id IS NULL OR day_id IS NULL`. |
@@ -414,6 +420,21 @@ pair's two lists belongs to which journey.
 | `fk_trip_leg_trip` | `ON DELETE CASCADE`, at the database level. |
 | `fk_trip_leg_backup_of` | `ON DELETE CASCADE`: a backup means nothing without its entry. |
 | `fk_trip_leg_packing_list` | `ON DELETE SET NULL`: deleting a list must not delete a booking. |
+
+## `packing_list_link`, `trip_link`, `trip_leg_link`
+
+One URL under a 備註, with an optional title: on a list, a trip, or an entry or
+backup. Three tables with one shape (`LinkMixin` in `app/models/link.py`), read and
+written as `note_link` is.
+
+| Column | Type | Null | Default | Notes |
+| --- | --- | --- | --- | --- |
+| `id` | integer | no | `serial` | |
+| `list_id`, `trip_id` or `leg_id` | integer | no | | FK to the owner, `ON DELETE CASCADE`. Indexed. |
+| `url` | text | no | | Stripped; never blank. |
+| `title` | text | yes | | What the link is shown as. Stripped; blank is stored as null. |
+| `position` | integer | no | `0` | Order under its owner. |
+| `created_at`, `updated_at` | timestamptz | no | `now()` | |
 
 ## `note`
 

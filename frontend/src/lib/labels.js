@@ -68,8 +68,8 @@ export const SHAPES = ['one_way', 'round_trip', 'multi_day']
 export const SHAPE_LABELS = { one_way: '單程', round_trip: '來回', multi_day: '多日' }
 
 /** What a trip entry is. 景點 and 住宿 are on 多日 trips only. */
-export const ENTRY_TYPES = ['transport', 'spot', 'lodging']
-export const ENTRY_TYPE_LABELS = { transport: '交通', spot: '景點', lodging: '住宿' }
+export const ENTRY_TYPES = ['transport', 'spot', 'meal', 'lodging']
+export const ENTRY_TYPE_LABELS = { transport: '交通', spot: '景點', meal: '用餐', lodging: '住宿' }
 
 /** A trip entry's 類型, in the order the type select lists them. */
 export const TRANSPORT_TYPES = [

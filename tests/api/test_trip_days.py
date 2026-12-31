@@ -92,6 +92,17 @@ def test_fields_must_fit_the_kind(client, plan, fields):
     assert client.post(f"/api/trips/{plan['id']}/legs", json=body).status_code == 422
 
 
+def test_a_meal_is_a_spot_by_another_name(client, plan):
+    fields = {"content": "味噌拉麵", "companions": "小明", "departs_at": at(20, "13:00")}
+    meal = add(client, plan, 0, "meal", "一蘭", **fields).json()
+    assert (meal["entry_type"], meal["place"], meal["content"]) == ("meal", "一蘭", "味噌拉麵")
+    assert add(client, plan, 0, "meal", "x", price=1).status_code == 422
+    # 內容 belongs to a spot or a meal alone.
+    assert add(client, plan, 0, "spot", "x", content="看畫").status_code == 201
+    assert add(client, plan, 0, "lodging", "x", content="看畫").status_code == 422
+    assert add(client, plan, 0, "transport", "x", content="看畫").status_code == 422
+
+
 def test_patching_refuses_another_kinds_field_and_a_new_kind(client, plan):
     url = f"/api/trip-legs/{find(plan, 'museum')['id']}"
     assert client.patch(url, json={"room_number": "1"}).status_code == 422
@@ -275,34 +286,115 @@ def round_trip(client):
     return trip
 
 
-def test_a_round_trip_becomes_days_and_goes_back(client, round_trip):
-    url = f"/api/trips/{round_trip['id']}"
-    client.patch(url, json={"return_title": "回家"})
-    refused = client.patch(url, json={"shape": "multi_day"})
-    assert refused.status_code == 422 and "return" in refused.json()["detail"]
-    trip = client.patch(url, json={"shape": "multi_day", "return_title": None}).json()
+def change_shape(client, trip, shape, **fields):
+    return client.patch(f"/api/trips/{trip['id']}", json={"shape": shape, **fields})
+
+
+SECTIONS = {
+    "outbound_title": "去東京", "outbound_notes": "靠窗", "return_title": "回家", "return_notes": "早起",
+}
+
+
+def day_texts(trip):
+    return [(day["title"], day["notes"]) for day in trip["days"]]
+
+
+def test_a_round_trip_becomes_days_on_its_real_dates_and_goes_back(client, round_trip):
+    """Nothing is lost either way, so neither needs confirming."""
+    client.patch(f"/api/trips/{round_trip['id']}", json=SECTIONS)
+    trip = change_shape(client, round_trip, "multi_day").json()
     assert (trip["start_date"], len(trip["days"])) == ("2026-12-20", 3)
     assert [names(trip, i) for i in range(3)] == [["out", "undated"], [], ["back"]]
+    assert day_texts(trip) == [("去東京", "靠窗"), (None, None), ("回家", "早起")]
+    assert local(find(trip, "back")["departs_at"]) == "22 09:00"
     assert {leg["section"] for leg in trip["legs"]} == {None}
+    assert {trip[field] for field in SECTIONS} == {None}
 
-    back = client.patch(url, json={"shape": "round_trip"}).json()
+    back = change_shape(client, trip, "round_trip").json()
     assert (back["days"], back["start_date"]) == ([], None)
-    assert {(leg["day_id"], leg["section"]) for leg in back["legs"]} == {(None, "outbound")}
-    assert len(back["legs"]) == 3
+    assert {leg["from_place"]: leg["section"] for leg in back["legs"]} == {
+        "out": "outbound", "undated": "outbound", "back": "return",
+    }
+    assert {field: back[field] for field in SECTIONS} == SECTIONS
 
 
-def test_leaving_days_is_refused_while_something_would_be_lost(client, plan):
-    url = f"/api/trips/{plan['id']}"
-    assert "spots or sleeps" in client.patch(url, json={"shape": "one_way"}).json()["detail"]
-    for leg in plan["legs"]:
-        if leg["entry_type"] != "transport":
-            client.delete(f"/api/trip-legs/{leg['id']}")
-    day = f"/api/trip-days/{plan['days'][0]['id']}"
-    client.patch(day, json={"notes": "x"})
-    assert client.patch(url, json={"shape": "one_way"}).status_code == 422
-    client.patch(day, json={"notes": None})
-    assert client.patch(url, json={"shape": "one_way"}).json()["shape"] == "one_way"
-    assert len(read(client, plan)["legs"]) == 1
+def test_an_undated_return_is_day_2(client, round_trip):
+    legs = {leg["from_place"]: leg["id"] for leg in read(client, round_trip)["legs"]}
+    client.patch(f"/api/trip-legs/{legs['back']}", json={"departs_at": None, "arrives_at": None})
+    client.patch(f"/api/trips/{round_trip['id']}", json=SECTIONS)
+    trip = change_shape(client, round_trip, "multi_day").json()
+    assert [names(trip, i) for i in range(2)] == [["out", "undated"], ["back"]]
+    assert day_texts(trip) == [("去東京", "靠窗"), ("回家", "早起")]
+
+
+def test_an_undated_outbound_is_the_day_before_the_return(client, round_trip):
+    legs = {leg["from_place"]: leg["id"] for leg in read(client, round_trip)["legs"]}
+    client.patch(f"/api/trip-legs/{legs['out']}", json={"departs_at": None, "arrives_at": None})
+    trip = change_shape(client, round_trip, "multi_day").json()
+    assert trip["start_date"] == "2026-12-21"
+    assert [sorted(names(trip, i)) for i in range(2)] == [["out", "undated"], ["back"]]
+
+
+def test_an_empty_round_trip_becomes_two_days(client):
+    trip = client.post("/api/trips", json={"name": "e", "shape": "round_trip"}).json()
+    client.patch(f"/api/trips/{trip['id']}", json=SECTIONS)
+    assert change_shape(client, trip, "multi_day").status_code == 422
+    made = change_shape(client, trip, "multi_day", start_date="2026-12-20").json()
+    assert day_texts(made) == [("去東京", "靠窗"), ("回家", "早起")]
+
+
+def test_a_same_day_round_trip_joins_both_parts_on_one_day(client, round_trip):
+    legs = {leg["from_place"]: leg["id"] for leg in read(client, round_trip)["legs"]}
+    same_day = {"departs_at": at(20, "19:00"), "arrives_at": at(20, "20:00")}
+    client.patch(f"/api/trip-legs/{legs['back']}", json=same_day)
+    client.patch(f"/api/trips/{round_trip['id']}", json=SECTIONS)
+    trip = change_shape(client, round_trip, "multi_day").json()
+    assert day_texts(trip) == [("去東京 / 回家", "靠窗\n早起")]
+    assert names(trip, 0) == ["out", "back", "undated"]
+
+
+def test_leaving_days_deletes_only_what_cannot_fit_and_only_when_confirmed(client, plan):
+    client.patch(f"/api/trip-days/{plan['days'][1]['id']}", json={"title": "公園"})
+    refused = change_shape(client, plan, "one_way")
+    assert refused.status_code == 409
+    assert "4 spots, meals or sleeps" in refused.json()["detail"]
+    assert "1 day's title or remark" in refused.json()["detail"]
+    assert len(read(client, plan)["legs"]) == 5  # a refusal writes nothing
+
+    made = change_shape(client, plan, "one_way", shape_confirmed=True)
+    assert made.status_code == 200
+    body = made.json()
+    assert (body["shape"], body["days"], body["start_date"]) == ("one_way", [], None)
+    assert [(leg["from_place"], leg["section"]) for leg in body["legs"]] == [("train", None)]
+    assert (body["outbound_title"], body["return_title"]) == (None, None)
+
+
+def test_days_to_a_round_trip_keeps_titles_and_every_ride(client, plan):
+    add(client, plan, 1, "transport", "home")
+    client.patch(f"/api/trip-days/{plan['days'][1]['id']}", json={"title": "公園"})
+    # The titles have somewhere to go; the spots and the sleep do not.
+    refused = change_shape(client, plan, "round_trip")
+    assert refused.status_code == 409 and "title" not in refused.json()["detail"]
+    body = change_shape(client, plan, "round_trip", shape_confirmed=True).json()
+    assert {leg["from_place"]: leg["section"] for leg in body["legs"]} == {
+        "train": "outbound", "home": "return",
+    }
+    assert (body["outbound_title"], body["return_title"]) == (None, "公園")
+
+
+def test_leaving_days_keeps_a_deleted_spots_packing_list(client, plan):
+    packing = client.post("/api/packing-lists", json={"name": "l"}).json()
+    client.patch(f"/api/trip-legs/{find(plan, 'museum')['id']}", json={"packing_list_id": packing["id"]})
+    change_shape(client, plan, "one_way", shape_confirmed=True)
+    row = client.get(f"/api/packing-lists/{packing['id']}").json()
+    assert (row["departure_at"], row["departure_source"]) == (None, "list")
+
+
+def test_days_with_nothing_to_lose_need_no_confirming(client):
+    body = {"name": "t", "shape": "multi_day", "start_date": "2026-12-20"}
+    trip = client.post("/api/trips", json=body).json()
+    add(client, trip, 0, "transport", "train")
+    assert change_shape(client, trip, "one_way").status_code == 200
 
 
 def test_an_undated_trip_needs_a_start_date_to_become_days(client):
@@ -320,14 +412,6 @@ def test_a_trip_spread_too_far_cannot_become_days(client, round_trip):
     assert client.patch(url, json={"shape": "multi_day"}).status_code == 422
     client.delete(f"/api/trip-legs/{far['id']}")
     assert client.patch(url, json={"shape": "multi_day"}).status_code == 200
-
-
-def test_hidden_outbound_text_on_a_one_way_trip_does_not_block_days(client):
-    trip = client.post("/api/trips", json={"name": "h", "shape": "round_trip"}).json()
-    url = f"/api/trips/{trip['id']}"
-    client.patch(url, json={"outbound_notes": "靠窗", "shape": "one_way"})
-    made = client.patch(url, json={"shape": "multi_day", "start_date": "2026-12-20"})
-    assert made.status_code == 200
 
 
 # --- creating and copying -----------------------------------------------------------

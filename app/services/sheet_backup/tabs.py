@@ -9,14 +9,17 @@ had drifted.
 every row it points at, so each foreign key finds its target.
 
     Packing List     -> Packing Item          (packing_item.list_id)
+    Packing List     -> Packing List Link     (packing_list_link.list_id)
     Transport Route  -> Transport Option      (transport_option.route_id)
     Transport Option -> Transport Departure   (transport_departure.option_id)
     Transport Route  -> Transport Note        (transport_note.route_id)
     Transport Note   -> Transport Note Link   (transport_note_link.note_id)
+    Trip             -> Trip Link             (trip_link.trip_id)
     Trip             -> Trip Day              (trip_day.trip_id)
     Trip             -> Trip Leg              (trip_leg.trip_id)
     Trip Day         -> Trip Leg              (trip_leg.day_id)
     Packing List     -> Trip Leg              (trip_leg.packing_list_id)
+    Trip Leg         -> Trip Leg Link         (trip_leg_link.leg_id)
     Note             -> Note Link             (note_link.note_id)
 
 Trip Leg also points at itself (`trip_leg.backup_of_id`). A tab order cannot
@@ -39,6 +42,7 @@ from app.models import (
     NoteLink,
     PackingItem,
     PackingList,
+    PackingListLink,
     TransportDeparture,
     TransportNote,
     TransportNoteLink,
@@ -47,6 +51,8 @@ from app.models import (
     Trip,
     TripDay,
     TripLeg,
+    TripLegLink,
+    TripLink,
 )
 
 #: The tab holding when the backup ran, the revision, and the row counts.
@@ -67,14 +73,17 @@ RESTORE_TABS: tuple[RestoreTab, ...] = (
     RestoreTab("Label Option", LabelOption),
     RestoreTab("Packing List", PackingList),
     RestoreTab("Packing Item", PackingItem),
+    RestoreTab("Packing List Link", PackingListLink),
     RestoreTab("Transport Route", TransportRoute),
     RestoreTab("Transport Option", TransportOption),
     RestoreTab("Transport Departure", TransportDeparture),
     RestoreTab("Transport Note", TransportNote),
     RestoreTab("Transport Note Link", TransportNoteLink),
     RestoreTab("Trip", Trip),
+    RestoreTab("Trip Link", TripLink),
     RestoreTab("Trip Day", TripDay),
     RestoreTab("Trip Leg", TripLeg),
+    RestoreTab("Trip Leg Link", TripLegLink),
     RestoreTab("Note", Note),
     RestoreTab("Note Link", NoteLink),
 )

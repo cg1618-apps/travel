@@ -310,3 +310,45 @@ def test_the_multi_day_revision_keeps_every_trip_and_drops_only_the_days(scratch
     engine.dispose()
     assert rounds == {"one": False, "round": True, "days": False}
     assert places == {"old", "train"}
+
+
+def test_the_meals_revision_keeps_every_entry_and_drops_only_the_meals(scratch_database):
+    """Load-bearing seed: a spot from before the upgrade, then a meal with a
+    backup, which the downgrade has to delete, and a link on the spot."""
+    migrate(scratch_database, "upgrade", previous("t8rip0000008"))
+    engine = create_engine(databases.server_url(scratch_database))
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "WITH t AS (INSERT INTO trip (name, usage, shape, start_date) "
+                "VALUES ('days', 'unused', 'multi_day', '2026-12-20') RETURNING id), "
+                "d AS (INSERT INTO trip_day (trip_id, position) SELECT id, 0 FROM t "
+                "RETURNING id, trip_id) "
+                "INSERT INTO trip_leg (trip_id, day_id, position, entry_type, place) "
+                "SELECT trip_id, id, 0, 'spot', 'museum' FROM d"
+            )
+        )
+
+    migrate(scratch_database, "upgrade", "t8rip0000008")
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "WITH m AS (INSERT INTO trip_leg (trip_id, day_id, position, entry_type, place, "
+                "content) SELECT trip_id, day_id, 1, 'meal', 'ramen', 'miso' FROM trip_leg "
+                "RETURNING id, trip_id) "
+                "INSERT INTO trip_leg (trip_id, backup_of_id, entry_type, place) "
+                "SELECT trip_id, id, 'meal', 'sushi' FROM m"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO trip_leg_link (leg_id, url) "
+                "SELECT id, 'https://example.invalid' FROM trip_leg WHERE place = 'museum'"
+            )
+        )
+
+    migrate(scratch_database, "downgrade", previous("t8rip0000008"))
+    with engine.connect() as conn:
+        places = conn.execute(text("SELECT place FROM trip_leg")).scalars().all()
+    engine.dispose()
+    assert places == ["museum"]

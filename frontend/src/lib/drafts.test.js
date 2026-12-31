@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { draftProblems, emptyDraft, isBlank, toPayload } from './drafts'
+import { draftProblems, emptyDraft, isBlank, mostUsedLocation, toPayload } from './drafts'
 
 describe('drafts', () => {
   it('gives every draft its own key', () => {
@@ -53,5 +53,21 @@ describe('drafts', () => {
       double_checked: false,
       notes: null,
     })
+  })
+})
+
+describe('the 取得地點 a new row begins with', () => {
+  it('is the one most of the list has, the first on a tie, none when none has one', () => {
+    const at = (location) => ({ location })
+    expect(mostUsedLocation([at('家'), at('藥妝店'), at(null), at(null), at(null), at('藥妝店')])).toBe('藥妝店')
+    expect(mostUsedLocation([at('家'), at('藥妝店')])).toBe('家')
+    expect(mostUsedLocation([at(null)])).toBe('')
+  })
+  it('does not make an untouched row count as filled in', () => {
+    const draft = emptyDraft('', '家')
+    expect(draft.location).toBe('家')
+    expect(isBlank(draft)).toBe(true)
+    expect(isBlank({ ...draft, location: '藥妝店' })).toBe(false)
+    expect(toPayload({ ...draft, name: '牙刷' }).location).toBe('家')
   })
 })

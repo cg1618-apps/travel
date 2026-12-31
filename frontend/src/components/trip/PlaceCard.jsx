@@ -1,16 +1,18 @@
-/** A 景點 or a 住宿 on a 多日 trip: its card, its 備案, and the form that adds either. */
+/** A 景點, a 用餐 or a 住宿 on a 多日 trip: its card, its 備案, and the form that adds one. */
 
 import { useState } from 'react'
 
 import { required } from '../../lib/cells'
-import { PLACE_FIELDS, PLACE_FIELD_LABELS, timesRefused } from '../../lib/entryTypes'
+import { HAS_CONTENT, PLACE_FIELDS, PLACE_FIELD_LABELS, timesRefused } from '../../lib/entryTypes'
 import { ENTRY_TYPE_LABELS } from '../../lib/labels'
 import { parseWholeNumber } from '../../lib/numbers'
+import { NO_TIMES, startingTimes, timePayload, timesProblem } from '../../lib/times'
 import { TextAreaCell, TextCell } from '../Cell'
 import { ConfirmDialog } from '../ConfirmDialog'
+import { LinksField } from '../LinkRows'
 import { PriceCell } from '../PriceCell'
 import { Backups, BookingCode, EntryMenu, Field, PackingListLink, Problem } from './parts'
-import { hasStatus, inputClass, smallButton, timePayload, timeValue } from './shared'
+import { hasStatus, inputClass, smallButton } from './shared'
 import { EntryTimes, TimesInputs } from './Times'
 
 /** The same card for an entry and, with `backupNumber`, for one of its 備案,
@@ -84,6 +86,16 @@ export function PlaceCard({ leg, backupNumber = null, day, handle = null, menuAc
             )}
           </Field>
         ))}
+        {HAS_CONTENT.includes(leg.entry_type) && (
+          <Field label="內容">
+            <TextAreaCell
+              value={leg.content}
+              placeholder="—"
+              ariaLabel="內容"
+              onCommit={(content) => patch({ content })}
+            />
+          </Field>
+        )}
         <Field label="備註">
           <TextAreaCell
             value={leg.notes}
@@ -91,6 +103,9 @@ export function PlaceCard({ leg, backupNumber = null, day, handle = null, menuAc
             ariaLabel="備註"
             onCommit={(notes) => patch({ notes })}
           />
+        </Field>
+        <Field label="連結">
+          <LinksField links={leg.links} onSave={(links) => patchAsync({ links })} />
         </Field>
       </dl>
 
@@ -113,7 +128,7 @@ export function PlaceCard({ leg, backupNumber = null, day, handle = null, menuAc
               label="+ 新增備案"
               entryType={leg.entry_type}
               day={day}
-              startsAt={leg.departs_at}
+              starting={startingTimes(leg, { onDay: Boolean(day) })}
               onAdd={(payload) => actions.addBackup.mutateAsync({ legId: leg.id, payload })}
             />
           </Backups>
@@ -141,24 +156,23 @@ export function PlaceCard({ leg, backupNumber = null, day, handle = null, menuAc
 }
 
 /**
- * 地點, then the times and the kind's own fields, all optional. 訂房代碼 and
- * 備註 are filled in on the card, as on 交通. `startsAt`, on + 新增備案, is the
- * start the form opens with. With `onClose` the form is open from the start,
+ * 地點, then the times and the kind's own fields, all optional. 訂房代碼,
+ * 內容, 備註 and 連結 are filled in on the card, as on 交通. `starting` is the
+ * times the form opens with: the entry's own on + 新增備案, else the end of what
+ * comes before. With `onClose` the form is open from the start,
  * and its owner takes it away.
  */
-export function AddPlace({ entryType, label, day, startsAt = null, onAdd, onClose = null }) {
+export function AddPlace({ entryType, label, day, starting = NO_TIMES, onAdd, onClose = null }) {
   const [open, setOpen] = useState(Boolean(onClose))
   const [place, setPlace] = useState('')
-  const [departs, setDeparts] = useState('')
-  const [arrives, setArrives] = useState('')
+  const [departs, setDeparts] = useState(starting.departs)
+  const [arrives, setArrives] = useState(starting.arrives)
   const [values, setValues] = useState({})
   const [problem, setProblem] = useState(null)
   const ready = Boolean(place.trim())
 
   const reset = () => {
     setPlace('')
-    setDeparts('')
-    setArrives('')
     setValues({})
     setProblem(null)
     if (onClose) onClose()
@@ -167,6 +181,11 @@ export function AddPlace({ entryType, label, day, startsAt = null, onAdd, onClos
 
   const submit = async () => {
     if (!ready) return
+    const unfinished = timesProblem(departs, arrives, entryType)
+    if (unfinished) {
+      setProblem(unfinished)
+      return
+    }
     const payload = {
       entry_type: entryType,
       place: place.trim(),
@@ -194,7 +213,8 @@ export function AddPlace({ entryType, label, day, startsAt = null, onAdd, onClos
       <button
         type="button"
         onClick={() => {
-          setDeparts(timeValue(startsAt))
+          setDeparts(starting.departs)
+          setArrives(starting.arrives)
           setOpen(true)
         }}
         className={`${smallButton} self-start`}

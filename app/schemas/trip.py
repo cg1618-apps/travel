@@ -15,7 +15,7 @@ from app.constants import (
     TripShape,
     Usage,
 )
-from app.schemas.base import NonNullableUpdate
+from app.schemas.base import NonNullableUpdate, NoteLinkFields, NoteLinkResponse
 from app.services.domain.entry_types import field_refusals, fixed_flags, missing_fields
 from app.services.domain.leg_types import FLAGS, default_flags, flag_refusals, ride_type_refusal
 from app.services.domain.trip_days import MAX_DAYS
@@ -37,11 +37,13 @@ def arrival_refusal(departs: datetime | None, arrives: datetime | None) -> str |
 class TripLegFields(BaseModel):
     """What a leg holds besides its switches, shared by create and response."""
 
-    #: 交通, 景點 or 住宿; `entry_types` says which fields each has.
+    #: 交通, 景點, 用餐 or 住宿; `entry_types` says which fields each has.
     entry_type: EntryType = EntryType.TRANSPORT
     from_place: str | None = Field(default=None, min_length=1)
     to_place: str | None = Field(default=None, min_length=1)
     place: str | None = Field(default=None, min_length=1)
+    #: 內容, on a spot or a meal.
+    content: str | None = None
     companions: str | None = None
     room_type: str | None = None
     room_number: str | None = None
@@ -49,7 +51,7 @@ class TripLegFields(BaseModel):
     day_id: int | None = None
     departs_at: AwareDatetime | None = None
     arrives_at: AwareDatetime | None = None
-    #: `other` when left out of a transport entry; null on a spot or a sleep.
+    #: `other` when left out of a transport entry; null on any other.
     transport_type: TransportType | None = None
     direction: str | None = None
     ride_type: RideType | None = None
@@ -67,6 +69,7 @@ class TripLegFields(BaseModel):
     collected: bool = False
     booking_code: str | None = None
     notes: str | None = None
+    links: list[NoteLinkFields] = []
     packing_list_id: int | None = None
 
 
@@ -127,6 +130,7 @@ class TripLegUpdate(NonNullableUpdate):
         "booked",
         "paid",
         "collected",
+        "links",
         *FLAGS,
     )
 
@@ -137,6 +141,7 @@ class TripLegUpdate(NonNullableUpdate):
     from_place: str | None = Field(default=None, min_length=1)
     to_place: str | None = Field(default=None, min_length=1)
     place: str | None = Field(default=None, min_length=1)
+    content: str | None = None
     companions: str | None = None
     room_type: str | None = None
     room_number: str | None = None
@@ -160,6 +165,8 @@ class TripLegUpdate(NonNullableUpdate):
     has_collected: bool | None = None
     has_booking_code: bool | None = None
     notes: str | None = None
+    #: Replaces the whole list; its order is the links' order.
+    links: list[NoteLinkFields] | None = None
     packing_list_id: int | None = None
 
 
@@ -173,6 +180,7 @@ class TripBackupResponse(TripLegFields):
     backup_of_id: int | None = None
     #: The entry's place in its day; null off a multi-day trip.
     position: int | None = None
+    links: list[NoteLinkResponse] = []
     has_booked: bool
     has_paid: bool
     has_collected: bool
@@ -213,19 +221,25 @@ class TripBase(BaseModel):
 
 
 class TripUpdate(NonNullableUpdate):
-    # `evict_confirmed` is a plain bool, so pydantic already refuses null for it.
-    non_nullable = ("name", "kind", "usage", "done", "ticket_status", "shape", "start_date")
+    # The two `_confirmed` are plain bools, so pydantic already refuses null for them.
+    non_nullable = ("name", "kind", "usage", "done", "ticket_status", "shape", "start_date", "links")
 
     name: str | None = Field(default=None, min_length=1)
     #: The trip's overall 備註, one-way or round trip.
     notes: str | None = None
+    #: Replaces the whole list; its order is the links' order.
+    links: list[NoteLinkFields] | None = None
     archive_note: str | None = None
     #: 已準備完成. `true` is refused unless the trip is ready. Independent of
     #: `kind` and `usage`: setting it moves no shelf.
     done: bool | None = None
     ticket_status: TicketStatus | None = None
-    #: 單程, 來回 or 多日. Refused while the change would lose or hide something.
+    #: 單程, 來回 or 多日. The entries, titles and remarks move to where the new
+    #: shape keeps them.
     shape: TripShape | None = None
+    #: Acknowledges that the new shape may have nowhere for some of them, and
+    #: deletes those. Without it such a change is a 409 saying what would go.
+    shape_confirmed: bool = False
     #: Day 1 of a multi-day trip. Moving it moves every entry's times.
     start_date: date | None = None
     outbound_title: str | None = None
@@ -257,6 +271,7 @@ class TripResponse(TripBase):
     return_title: str | None = None
     return_notes: str | None = None
     created_at: datetime
+    links: list[NoteLinkResponse] = []
     #: Empty unless the trip is multi-day.
     days: list[TripDayResponse] = []
     #: In reading order: by day and position, or by departure without days.
@@ -306,7 +321,7 @@ class UnlinkedLeg(BaseModel):
 
     from_place: str | None
     to_place: str | None
-    #: Instead of the two above, on a spot or a sleep.
+    #: Instead of the two above, on anything but transport.
     place: str | None
     packing_list_name: str
 
